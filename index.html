@@ -1,0 +1,360 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="robots" content="noindex, nofollow" />
+  <meta name="theme-color" content="#faf5ea" />
+  <meta property="og:title" content="时光馆 · 家庭与成长记忆" />
+  <meta property="og:description" content="在微风与阳光里，珍藏全家的温暖瞬间与成长足迹" />
+  <meta property="og:image" content="./assets/hero-ghibli.jpg" />
+  <title>时光馆 · 家庭与成长记忆</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='18' fill='%235c8a5e'/%3E%3Ctext x='50%25' y='54%25' dominant-baseline='middle' text-anchor='middle' font-size='34'%3E🌿%3C/text%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="./assets/style.css" />
+</head>
+<body>
+
+  <!-- =========================
+       PRIVACY GARDEN GATE
+       ========================= -->
+  <div id="gateScreen" class="gate-screen">
+    <div class="gate-card">
+      <div class="gate-art">
+        <img src="./assets/gate-ghibli.jpg" alt="时光馆花园木门" />
+        <div class="gate-emblem">🌿</div>
+      </div>
+      <div class="gate-body">
+        <h1 id="gateTitle" class="gate-title">时光馆</h1>
+        <p id="gateSubtitle" class="gate-subtitle">在微风与阳光里，珍藏全家的温暖瞬间</p>
+        <form id="gateForm" autocomplete="off">
+          <div class="pass-wrap">
+            <input
+              id="passInput"
+              class="pass-input"
+              type="password"
+              inputmode="text"
+              placeholder="输入家庭口令推门进入"
+              autocomplete="current-password"
+            />
+            <button type="button" id="btnEye" class="pass-eye" aria-label="显示或隐藏口令">👁️</button>
+          </div>
+          <button type="submit" id="btnUnlock" class="btn-primary btn-block">推门进入时光馆</button>
+          <p id="gateError" class="gate-error"></p>
+        </form>
+        <p class="gate-note">私密家庭相册 · 仅对持有口令的家人开放</p>
+      </div>
+    </div>
+  </div>
+
+  <!-- =========================
+       MAIN APP SHELL
+       ========================= -->
+  <div id="appShell" class="app-shell hidden">
+    <!-- Top Floating Bar -->
+    <header class="top-bar">
+      <div class="top-brand">
+        <div class="brand-icon">🌿</div>
+        <span id="topBrandName" class="brand-name">时光馆</span>
+        <button type="button" id="rolePill" class="role-pill viewer" title="点击切换身份">家人浏览</button>
+        <span id="modeBadge" class="mode-pill hidden">本地预览</span>
+      </div>
+      <div class="top-actions">
+        <button type="button" id="btnTopUpload" class="icon-btn upload-top hidden">
+          <span>📸</span><span class="btn-text">上传照片</span>
+        </button>
+        <button type="button" id="btnSettings" class="icon-btn hidden">
+          <span>⚙️</span><span class="btn-text">设置</span>
+        </button>
+        <button type="button" id="btnLogout" class="icon-btn" title="锁门退出">
+          <span>🔒</span><span class="btn-text">锁门</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- Ghibli Watercolor Hero -->
+    <section class="hero">
+      <div class="hero-bg"></div>
+      <div class="hero-scrim"></div>
+      <canvas id="dandelionCanvas"></canvas>
+      <div class="hero-content">
+        <div class="hero-kicker">☀️ FAMILY MEMORY STUDIO</div>
+        <h1 id="heroTitle" class="hero-title">时光馆</h1>
+        <p id="heroSubtitle" class="hero-subtitle">在微风与阳光里，珍藏全家的温暖瞬间</p>
+        <div id="heroStats" class="hero-stats"></div>
+      </div>
+    </section>
+
+    <!-- Sticky Tabs & Filters -->
+    <div class="nav-strip">
+      <div class="container">
+        <div class="tabs-row">
+          <div class="tabs" role="tablist">
+            <button type="button" class="tab-btn active" data-tab="child">
+              🌱 <span id="tabChildLabel">小宝成长</span>
+              <span id="countChild" class="tab-count">0</span>
+            </button>
+            <button type="button" class="tab-btn" data-tab="family">
+              🏡 <span>全家时光</span>
+              <span id="countFamily" class="tab-count">0</span>
+            </button>
+            <button type="button" class="tab-btn" data-tab="all">
+              ✨ <span>全部记忆</span>
+              <span id="countAll" class="tab-count">0</span>
+            </button>
+          </div>
+
+          <div class="toolbar-right">
+            <div class="search-box">
+              <span>🔍</span>
+              <input id="searchInput" type="search" placeholder="搜索故事、地点、标签..." />
+            </div>
+            <div class="view-toggle" aria-label="切换视图">
+              <button type="button" id="viewTimeline" class="active">时光轴</button>
+              <button type="button" id="viewGrid">画廊</button>
+            </div>
+          </div>
+        </div>
+
+        <div id="filterPills" class="filter-pills"></div>
+      </div>
+    </div>
+
+    <!-- Main Gallery / Timeline -->
+    <main class="container">
+      <div id="galleryStage"></div>
+      <footer class="footer-note">
+        🍃 愿每一缕穿过夏日的微风，都替我们记住此刻的欢笑 · 时光馆
+      </footer>
+    </main>
+
+    <!-- Floating Upload Button (Mobile & PC) -->
+    <button type="button" id="fabUpload" class="fab hidden">
+      <span>📸</span>
+      <span>记下此刻</span>
+    </button>
+  </div>
+
+  <!-- =========================
+       UPLOAD MODAL (Mobile & PC)
+       ========================= -->
+  <div id="uploadModal" class="modal-backdrop hidden" data-category="child">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2>📸 封存新的时光记忆</h2>
+        <button type="button" id="closeUpload" class="modal-close">×</button>
+      </div>
+      <form id="uploadForm" class="modal-body">
+        <div id="dropzone" class="dropzone">
+          <input id="upFileInput" type="file" accept="image/*" multiple />
+          <div class="dropzone-icon">🖼️</div>
+          <div class="dropzone-title">点击选图，或直接将电脑照片拖到这里</div>
+          <div class="dropzone-sub">手机微信支持一次选最多 9 张 · 自动识别拍摄日期并优化画质</div>
+        </div>
+
+        <div id="previewStrip" class="preview-strip"></div>
+
+        <div class="form-group">
+          <label class="form-label">放进哪本相册？</label>
+          <div class="segment-group">
+            <button type="button" id="segChild" class="segment-btn active">🌱 儿子成长记录</button>
+            <button type="button" id="segFamily" class="segment-btn">🏡 全家时光相册</button>
+          </div>
+        </div>
+
+        <div class="form-row">
+          <div class="form-group">
+            <label class="form-label" for="upDate">
+              <span>拍摄日期</span>
+              <span id="agePreviewPill" class="age-preview-pill hidden"></span>
+            </label>
+            <input id="upDate" type="date" class="form-input" required />
+          </div>
+          <div class="form-group">
+            <label class="form-label" for="upLocation">拍摄地点（选填）</label>
+            <input id="upLocation" type="text" class="form-input" placeholder="例如：家门口草坪 / 海边" maxlength="40" />
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label class="form-label" for="upTitle">照片小标题（选填）</label>
+          <input id="upTitle" type="text" class="form-input" placeholder="例如：追着蒲公英跑了一下午" maxlength="60" />
+        </div>
+
+        <div class="form-group">
+          <label class="form-label" for="upStory">写一段当时的故事 / 童言童语（选填）</label>
+          <textarea id="upStory" class="form-textarea" placeholder="记下此刻的心情、小宝说的一句可爱的话，以后翻看会很感动..." maxlength="600"></textarea>
+        </div>
+
+        <div class="form-group">
+          <label class="form-label" for="upTag">分类标签（选填）</label>
+          <input id="upTag" type="text" class="form-input" placeholder="点下方快捷标签或自己输入" maxlength="20" />
+          <div id="quickTags" class="quick-tags"></div>
+        </div>
+
+        <label class="checkbox-row">
+          <input id="upMilestone" type="checkbox" />
+          <span>🌟 标记为重要里程碑（如第一次走路、生日、入园等）</span>
+        </label>
+
+        <div id="uploadProgress" class="upload-progress hidden">
+          <div id="progressText">准备上传...</div>
+          <div class="progress-bar-track">
+            <div id="progressFill" class="progress-bar-fill"></div>
+          </div>
+        </div>
+
+        <div class="modal-footer">
+          <button type="button" id="cancelUpload" class="btn-secondary">取消</button>
+          <button type="submit" id="btnSubmitUpload" class="btn-primary">封存到时光馆</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- =========================
+       EDIT PHOTO MODAL
+       ========================= -->
+  <div id="editModal" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2>✏️ 编辑这张记忆</h2>
+        <button type="button" id="closeEdit" class="modal-close">×</button>
+      </div>
+      <form id="editForm" class="modal-body">
+        <div class="form-row">
+          <div class="form-group">
+            <label class="form-label" for="editCategory">归属相册</label>
+            <select id="editCategory" class="form-input">
+              <option value="child">🌱 儿子成长记录</option>
+              <option value="family">🏡 全家时光相册</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label class="form-label" for="editDate">拍摄日期</label>
+            <input id="editDate" type="date" class="form-input" required />
+          </div>
+        </div>
+        <div class="form-group">
+          <label class="form-label" for="editTitle">照片小标题</label>
+          <input id="editTitle" type="text" class="form-input" maxlength="60" />
+        </div>
+        <div class="form-group">
+          <label class="form-label" for="editStory">当时的故事</label>
+          <textarea id="editStory" class="form-textarea" maxlength="600"></textarea>
+        </div>
+        <div class="form-row">
+          <div class="form-group">
+            <label class="form-label" for="editLocation">地点</label>
+            <input id="editLocation" type="text" class="form-input" maxlength="40" />
+          </div>
+          <div class="form-group">
+            <label class="form-label" for="editTag">标签</label>
+            <input id="editTag" type="text" class="form-input" maxlength="20" />
+          </div>
+        </div>
+        <label class="checkbox-row">
+          <input id="editMilestone" type="checkbox" />
+          <span>🌟 重要里程碑</span>
+        </label>
+        <div class="modal-footer">
+          <button type="button" id="cancelEdit" class="btn-secondary">取消</button>
+          <button type="submit" class="btn-primary">保存修改</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- =========================
+       SETTINGS MODAL (Admin)
+       ========================= -->
+  <div id="settingsModal" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2>⚙️ 时光馆设置</h2>
+        <button type="button" id="closeSettings" class="modal-close">×</button>
+      </div>
+      <form id="settingsForm" class="modal-body">
+        <div class="storage-box">
+          <div id="storageSummary">已珍藏 0 张照片</div>
+          <div class="progress-bar-track">
+            <div id="storageBarFill" class="progress-bar-fill"></div>
+          </div>
+        </div>
+
+        <div class="form-row">
+          <div class="form-group">
+            <label class="form-label" for="cfgSiteName">网页馆名</label>
+            <input id="cfgSiteName" type="text" class="form-input" maxlength="24" />
+          </div>
+          <div class="form-group">
+            <label class="form-label" for="cfgChildName">儿子小名</label>
+            <input id="cfgChildName" type="text" class="form-input" placeholder="例如：小宝 / 乐乐" maxlength="20" />
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label class="form-label" for="cfgBirthday">儿子出生日期（填完自动计算每张照片时的年龄）</label>
+          <input id="cfgBirthday" type="date" class="form-input" />
+        </div>
+
+        <div class="form-group">
+          <label class="form-label" for="cfgSubtitle">首页温暖寄语</label>
+          <input id="cfgSubtitle" type="text" class="form-input" maxlength="60" />
+        </div>
+
+        <div class="form-row">
+          <div class="form-group">
+            <label class="form-label" for="cfgViewerPass">修改家人查看口令（留空不改）</label>
+            <input id="cfgViewerPass" type="text" class="form-input" placeholder="给亲友看，防误删" autocomplete="off" />
+          </div>
+          <div class="form-group">
+            <label class="form-label" for="cfgAdminPass">修改馆长管理口令（留空不改）</label>
+            <input id="cfgAdminPass" type="text" class="form-input" placeholder="爸妈上传与管理" autocomplete="off" />
+          </div>
+        </div>
+
+        <div class="modal-footer">
+          <button type="button" id="cancelSettings" class="btn-secondary">取消</button>
+          <button type="submit" class="btn-primary">保存设置</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- =========================
+       IMMERSIVE LIGHTBOX
+       ========================= -->
+  <div id="lightbox" class="lightbox hidden">
+    <div class="lightbox-top">
+      <span id="lbCounter">1 / 1</span>
+      <button type="button" id="lbClose" class="lightbox-close">×</button>
+    </div>
+    <div id="lightboxStage" class="lightbox-stage">
+      <button type="button" id="lbPrev" class="lb-nav prev" aria-label="上一张">‹</button>
+      <img id="lbImg" src="" alt="高清预览" />
+      <button type="button" id="lbNext" class="lb-nav next" aria-label="下一张">›</button>
+    </div>
+    <div class="lightbox-info">
+      <div class="lb-head">
+        <div>
+          <h3 id="lbTitle" class="lb-title"></h3>
+          <div id="lbSub" class="lb-sub"></div>
+        </div>
+        <button type="button" id="lbLikeBtn" class="lb-btn">❤️ <span id="lbLikeCount">0</span></button>
+      </div>
+      <p id="lbStory" class="lb-story"></p>
+      <div class="lb-actions">
+        <span class="lb-hint">微信里长按图片可保存高清图 · 左右滑动切换</span>
+        <div style="display:flex; gap:8px;">
+          <button type="button" id="lbEditBtn" class="lb-btn hidden">✏️ 编辑</button>
+          <button type="button" id="lbDeleteBtn" class="lb-btn danger hidden">🗑️ 删除</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast"></div>
+
+  <script src="./assets/app.js"></script>
+</body>
+</html>
