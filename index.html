@@ -17,7 +17,7 @@
   <!-- =========================
        PRIVACY GARDEN GATE
        ========================= -->
-  <div id="gateScreen" class="gate-screen">
+  <div id="gateScreen" class="gate-screen hidden">
     <div class="gate-card">
       <div class="gate-art">
         <img src="./assets/gate-ghibli.jpg" alt="时光馆花园木门" />
@@ -74,8 +74,11 @@
         <button type="button" id="btnSettings" class="icon-btn hidden" title="设置">
           <span>⚙️</span><span class="btn-text">设置</span>
         </button>
-        <button type="button" id="btnLogout" class="icon-btn" title="锁门退出">
-          <span>🔒</span><span class="btn-text">锁门</span>
+        <button type="button" id="btnLoginModal" class="icon-btn hidden" title="输入馆长或授权码上传照片">
+          <span>🔑</span><span class="btn-text">登录上传</span>
+        </button>
+        <button type="button" id="btnLogout" class="icon-btn hidden" title="退出登录/锁门">
+          <span>🔒</span><span class="btn-text" id="btnLogoutText">退出</span>
         </button>
       </div>
     </header>
@@ -385,6 +388,23 @@
           <input id="cfgSubtitle" type="text" class="form-input" maxlength="60" />
         </div>
 
+        <label class="checkbox-row public-switch-row" for="cfgPublicView">
+          <input id="cfgPublicView" type="checkbox" checked />
+          <span>🔓 允许免口令直接浏览（关闭后亲友需输入口令才能进门）</span>
+        </label>
+
+        <div class="uploader-manager">
+          <div class="form-label" style="margin-bottom:8px;">
+            <span>👥 上传授权管理（只允许被授权的人上传）</span>
+          </div>
+          <div id="uploaderList" class="uploader-list"></div>
+          <div class="uploader-add-row">
+            <input id="newUploaderName" type="text" class="form-input" placeholder="授权人称呼（如：妈妈）" maxlength="16" />
+            <input id="newUploaderCode" type="text" class="form-input" placeholder="专属授权码（至少3位）" maxlength="24" autocomplete="off" />
+            <button type="button" id="btnAddUploader" class="btn-secondary">+ 添加授权</button>
+          </div>
+        </div>
+
         <div class="form-group">
           <label class="form-label">自定义 6 本相册书名与副标</label>
           <div id="albumRenameList" class="album-rename-list"></div>
@@ -438,6 +458,38 @@
           <button type="button" id="lbDeleteBtn" class="lb-btn danger hidden">🗑️ 删除</button>
         </div>
       </div>
+    </div>
+  </div>
+
+  <!-- =========================
+       AUTH LOGIN MODAL (For Uploaders & Admin)
+       ========================= -->
+  <div id="authModal" class="modal-backdrop hidden">
+    <div class="modal-card" style="max-width: 420px;">
+      <div class="modal-header">
+        <h2>🔑 馆长 / 授权上传登录</h2>
+        <button type="button" id="closeAuthModal" class="modal-close">×</button>
+      </div>
+      <form id="authModalForm" class="modal-body" autocomplete="off">
+        <p style="margin:0 0 14px; font-size:13.5px; color:var(--ink-mid);">
+          输入主馆长口令或你的专属上传授权码，验证后本设备将自动记住登录状态，随时可传照片。
+        </p>
+        <div class="pass-wrap">
+          <input
+            id="authModalInput"
+            class="pass-input"
+            type="password"
+            placeholder="请输入馆长口令或专属授权码"
+            autocomplete="current-password"
+          />
+          <button type="button" id="btnAuthModalEye" class="pass-eye" aria-label="显示或隐藏">👁️</button>
+        </div>
+        <p id="authModalError" class="gate-error" style="text-align:center;"></p>
+        <div class="modal-footer">
+          <button type="button" id="cancelAuthModal" class="btn-secondary">取消</button>
+          <button type="submit" id="btnAuthModalSubmit" class="btn-primary">验证并登录</button>
+        </div>
+      </form>
     </div>
   </div>
 
