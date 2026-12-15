@@ -1,6 +1,7 @@
 /**
  * 时光馆 - Cloud Function Catch-All API (/api/*)
  * Powered by EdgeOne Pages Blob Storage (@edgeone/pages-blob)
+ * 支持：免口令直看（可一键开关）+ 主馆长与被授权家人分级上传权限 + 匿名留言墙
  */
 import { getStore } from "@edgeone/pages-blob";
 import crypto from "node:crypto";
@@ -40,10 +41,12 @@ function hashPasscode(passcode, salt) {
     .digest("hex");
 }
 
-function createToken(role, secret) {
+function createToken({ role, uid = "", uname = "" }, secret) {
   const payload = Buffer.from(
     JSON.stringify({
       role,
+      uid,
+      uname,
       exp: Date.now() + TOKEN_TTL_MS,
     })
   ).toString("base64url");
@@ -54,7 +57,7 @@ function createToken(role, secret) {
   return `${payload}.${sig}`;
 }
 
-function verifyToken(token, secret) {
+function verifyToken(token, secret, cfg) {
   if (!token || typeof token !== "string" || !token.includes(".")) return null;
   const [payload, sig] = token.split(".");
   if (!payload || !sig) return null;
@@ -70,6 +73,10 @@ function verifyToken(token, secret) {
     const parsed = JSON.parse(Buffer.from(payload, "base64url").toString("utf8"));
     if (!parsed || !parsed.role || !parsed.exp || parsed.exp < Date.now()) {
       return null;
+    }
+    if (parsed.role === "uploader") {
+      const stillValid = (cfg.uploaders || []).some((u) => u.id === parsed.uid);
+      if (!stillValid) return null;
     }
     return parsed;
   } catch {
@@ -94,6 +101,8 @@ function publicConfig(cfg) {
     childName: cfg.childName || "小宝",
     childBirthday: cfg.childBirthday || "",
     albums: cfg.albums && typeof cfg.albums === "object" ? cfg.albums : {},
+    allowPublicView: cfg.allowPublicView !== false,
+    uploaderCount: Array.isArray(cfg.uploaders) ? cfg.uploaders.length : 0,
     updatedAt: cfg.updatedAt || cfg.createdAt,
   };
 }
@@ -101,6 +110,8 @@ function publicConfig(cfg) {
 async function loadOrInitConfig(store) {
   let cfg = await store.get(CONFIG_KEY, { type: "json", consistency: "strong" });
   if (cfg && cfg.secret && cfg.adminPassHash && cfg.viewerPassHash) {
+    if (!Array.isArray(cfg.uploaders)) cfg.uploaders = [];
+    if (cfg.allowPublicView === undefined) cfg.allowPublicView = true;
     return cfg;
   }
   const salt = crypto.randomBytes(16).toString("hex");
@@ -110,6 +121,8 @@ async function loadOrInitConfig(store) {
     subtitle: "在微风与阳光里，珍藏全家的温暖瞬间",
     childName: "小宝",
     childBirthday: "",
+    allowPublicView: true,
+    uploaders: [],
     salt,
     secret,
     viewerPassHash: hashPasscode("2026", salt),
@@ -182,59 +195,85 @@ export async function onRequest(context) {
   try {
     const store = getBlobStore();
     const cfg = await loadOrInitConfig(store);
+    const allowPublic = cfg.allowPublicView !== false;
 
-    // 1. Public health / branding endpoint (no private photo data)
+    // 1. Public health / branding endpoint
     if (path === "/health" && method === "GET") {
       return jsonResponse({
         ok: true,
         mode: "cloud",
+        allowPublicView: allowPublic,
         config: publicConfig(cfg),
       });
     }
 
-    // 2. Login endpoint
+    // 2. Login endpoint (admin / authorized uploader / viewer)
     if (path === "/auth/login" && method === "POST") {
       const body = await request.json().catch(() => ({}));
       const passcode = String(body.passcode || "").trim();
       if (!passcode) {
-        return jsonResponse({ error: "请输入家庭口令" }, 400);
+        return jsonResponse({ error: "请输入口令或授权码" }, 400);
       }
       const hashed = hashPasscode(passcode, cfg.salt);
       let role = null;
+      let uid = "";
+      let uname = "";
+
       if (hashed === cfg.adminPassHash) {
         role = "admin";
-      } else if (hashed === cfg.viewerPassHash) {
-        role = "viewer";
+        uid = "admin";
+        uname = "主馆长";
+      } else {
+        const matchedUploader = (cfg.uploaders || []).find((u) => u.codeHash === hashed);
+        if (matchedUploader) {
+          role = "uploader";
+          uid = matchedUploader.id;
+          uname = matchedUploader.name;
+        } else if (hashed === cfg.viewerPassHash) {
+          role = "viewer";
+          uid = "viewer";
+          uname = "家人";
+        }
       }
+
       if (!role) {
-        return jsonResponse({ error: "口令不对哦，再试一次吧" }, 401);
+        return jsonResponse({ error: "口令或授权码不对哦，再试一次吧" }, 401);
       }
-      const token = createToken(role, cfg.secret);
+      const token = createToken({ role, uid, uname }, cfg.secret);
       return jsonResponse({
         ok: true,
         role,
+        uname,
         token,
         config: publicConfig(cfg),
       });
     }
 
-    // All routes below require valid session token
     const token = extractToken(request, url);
-    const session = verifyToken(token, cfg.secret);
-    if (!session) {
-      return jsonResponse({ error: "请先输入家庭口令进入时光馆" }, 401);
-    }
+    const session = verifyToken(token, cfg.secret, cfg);
 
-    // 3. Verify current session
+    // 3. Verify current session (strictly requires valid session)
     if (path === "/auth/me" && method === "GET") {
+      if (!session) {
+        return jsonResponse({ error: "登录状态已过期，请重新登录" }, 401);
+      }
       return jsonResponse({
         ok: true,
         role: session.role,
+        uname: session.uname || "",
         config: publicConfig(cfg),
       });
     }
 
-    // 4. Serve protected photo media: GET /api/media/:kind/:id
+    const canRead = allowPublic || Boolean(session);
+    const canUpload = Boolean(session && (session.role === "admin" || session.role === "uploader"));
+    const isAdmin = Boolean(session && session.role === "admin");
+
+    if (!canRead) {
+      return jsonResponse({ error: "请先输入家庭口令进入时光馆" }, 401);
+    }
+
+    // 4. Serve photo media: GET /api/media/:kind/:id
     const mediaMatch = path.match(/^\/media\/(full|thumb)\/([a-zA-Z0-9_-]+)$/);
     if (mediaMatch && method === "GET") {
       const [, kind, id] = mediaMatch;
@@ -267,7 +306,8 @@ export async function onRequest(context) {
       };
       return jsonResponse({
         ok: true,
-        role: session.role,
+        role: session ? session.role : "guest",
+        uname: session ? session.uname || "" : "",
         config: publicConfig(cfg),
         photos,
         stats: {
@@ -281,10 +321,10 @@ export async function onRequest(context) {
       });
     }
 
-    // 6. Upload photo: POST /api/photos (admin only)
+    // 6. Upload photo: POST /api/photos (admin & authorized uploaders only)
     if (path === "/photos" && method === "POST") {
-      if (session.role !== "admin") {
-        return jsonResponse({ error: "需要馆长口令才能上传照片哦" }, 403);
+      if (!canUpload) {
+        return jsonResponse({ error: "只有主馆长或已授权的家人才能上传照片哦" }, 403);
       }
       const body = await request.json();
       if (!body.fullBase64 || !body.thumbBase64) {
@@ -312,6 +352,7 @@ export async function onRequest(context) {
         location: String(body.location || "").trim().slice(0, 40),
         tag: String(body.tag || "").trim().slice(0, 20),
         isMilestone: Boolean(body.isMilestone),
+        uploadedBy: session.uname || "",
         width: Number(body.width) || 1200,
         height: Number(body.height) || 900,
         bytes: fullBuf.byteLength + thumbBuf.byteLength,
@@ -328,7 +369,7 @@ export async function onRequest(context) {
       return jsonResponse({ ok: true, photo }, 201);
     }
 
-    // 7. Like photo: POST /api/photos/:id/like (viewer & admin)
+    // 7. Like photo: POST /api/photos/:id/like (anyone who can read)
     const likeMatch = path.match(/^\/photos\/([a-zA-Z0-9_-]+)\/like$/);
     if (likeMatch && method === "POST") {
       const id = likeMatch[1];
@@ -340,11 +381,11 @@ export async function onRequest(context) {
       return jsonResponse({ ok: true, likes: photos[idx].likes });
     }
 
-    // 8. Update / Delete photo: /api/photos/:id (admin only)
+    // 8. Update / Delete photo: /api/photos/:id
     const photoMatch = path.match(/^\/photos\/([a-zA-Z0-9_-]+)$/);
     if (photoMatch && method === "PUT") {
-      if (session.role !== "admin") {
-        return jsonResponse({ error: "需要馆长口令才能编辑" }, 403);
+      if (!canUpload) {
+        return jsonResponse({ error: "需要馆长或上传授权才能编辑照片" }, 403);
       }
       const id = photoMatch[1];
       const body = await request.json();
@@ -370,8 +411,8 @@ export async function onRequest(context) {
     }
 
     if (photoMatch && method === "DELETE") {
-      if (session.role !== "admin") {
-        return jsonResponse({ error: "需要馆长口令才能删除" }, 403);
+      if (!isAdmin) {
+        return jsonResponse({ error: "需要主馆长权限才能删除照片" }, 403);
       }
       const id = photoMatch[1];
       const photos = await loadPhotos(store);
@@ -380,7 +421,6 @@ export async function onRequest(context) {
 
       photos.splice(idx, 1);
       await store.setJSON(PHOTOS_KEY, photos, { consistency: "strong" });
-      // Clean up binary blobs best-effort
       await Promise.allSettled([
         store.delete(`media/full/${id}.jpg`),
         store.delete(`media/thumb/${id}.jpg`),
@@ -388,10 +428,10 @@ export async function onRequest(context) {
       return jsonResponse({ ok: true, deletedId: id });
     }
 
-    // 9. Update site config & passcodes: PUT /api/config (admin only)
+    // 9. Update site config & passcodes: PUT /api/config (main admin only)
     if (path === "/config" && method === "PUT") {
-      if (session.role !== "admin") {
-        return jsonResponse({ error: "需要馆长口令才能修改设置" }, 403);
+      if (!isAdmin) {
+        return jsonResponse({ error: "需要主馆长权限才能修改设置" }, 403);
       }
       const body = await request.json();
       const albumsPatch = sanitizeAlbumsPatch(body.albums);
@@ -399,8 +439,9 @@ export async function onRequest(context) {
         ...cfg,
         siteName: body.siteName !== undefined ? String(body.siteName).trim().slice(0, 24) || "时光馆" : cfg.siteName,
         subtitle: body.subtitle !== undefined ? String(body.subtitle).trim().slice(0, 60) : cfg.subtitle,
-        childName: body.childName !== undefined ? String(body.childName).trim().slice(0, 20) || "宝贝" : cfg.childName,
+        childName: body.childName !== undefined ? String(body.childName).trim().slice(0, 20) || "小宝" : cfg.childName,
         childBirthday: body.childBirthday !== undefined ? String(body.childBirthday).trim().slice(0, 10) : cfg.childBirthday,
+        allowPublicView: typeof body.allowPublicView === "boolean" ? body.allowPublicView : cfg.allowPublicView !== false,
         albums: albumsPatch !== undefined ? albumsPatch : cfg.albums || {},
         updatedAt: new Date().toISOString(),
       };
@@ -414,14 +455,85 @@ export async function onRequest(context) {
       return jsonResponse({ ok: true, config: publicConfig(updated) });
     }
 
-    // 10. Guestbook / 留言墙: GET /api/messages (viewer & admin)
+    // 10. Uploader management: GET/POST/DELETE /api/uploaders (main admin only)
+    if (path === "/uploaders" && method === "GET") {
+      if (!isAdmin) {
+        return jsonResponse({ error: "需要主馆长权限才能查看授权名单" }, 403);
+      }
+      const list = (cfg.uploaders || []).map((u) => ({
+        id: u.id,
+        name: u.name,
+        createdAt: u.createdAt,
+      }));
+      return jsonResponse({ ok: true, uploaders: list });
+    }
+
+    if (path === "/uploaders" && method === "POST") {
+      if (!isAdmin) {
+        return jsonResponse({ error: "需要主馆长权限才能添加上传授权" }, 403);
+      }
+      const body = await request.json().catch(() => ({}));
+      const name = String(body.name || "").trim().slice(0, 16);
+      const code = String(body.code || "").trim();
+      if (!name) return jsonResponse({ error: "请填写授权人称呼（如：妈妈 / 爸爸）" }, 400);
+      if (code.length < 3) return jsonResponse({ error: "专属授权码至少需要 3 位" }, 400);
+
+      const codeHash = hashPasscode(code, cfg.salt);
+      if (codeHash === cfg.adminPassHash || codeHash === cfg.viewerPassHash) {
+        return jsonResponse({ error: "授权码不能和主馆长或进门查看口令重复" }, 400);
+      }
+      if ((cfg.uploaders || []).some((u) => u.codeHash === codeHash)) {
+        return jsonResponse({ error: "这个授权码已经被其他人用过了，请换一个" }, 400);
+      }
+
+      const newUploader = {
+        id: `u_${Date.now()}_${crypto.randomBytes(4).toString("hex")}`,
+        name,
+        codeHash,
+        createdAt: new Date().toISOString(),
+      };
+      const updated = {
+        ...cfg,
+        uploaders: [...(cfg.uploaders || []), newUploader],
+        updatedAt: new Date().toISOString(),
+      };
+      await store.setJSON(CONFIG_KEY, updated, { consistency: "strong" });
+      return jsonResponse(
+        {
+          ok: true,
+          uploader: { id: newUploader.id, name: newUploader.name, createdAt: newUploader.createdAt },
+        },
+        201
+      );
+    }
+
+    const uploaderDelMatch = path.match(/^\/uploaders\/([a-zA-Z0-9_-]+)$/);
+    if (uploaderDelMatch && method === "DELETE") {
+      if (!isAdmin) {
+        return jsonResponse({ error: "需要主馆长权限才能撤销授权" }, 403);
+      }
+      const id = uploaderDelMatch[1];
+      const nextUploaders = (cfg.uploaders || []).filter((u) => u.id !== id);
+      if (nextUploaders.length === (cfg.uploaders || []).length) {
+        return jsonResponse({ error: "未找到该授权人" }, 404);
+      }
+      const updated = {
+        ...cfg,
+        uploaders: nextUploaders,
+        updatedAt: new Date().toISOString(),
+      };
+      await store.setJSON(CONFIG_KEY, updated, { consistency: "strong" });
+      return jsonResponse({ ok: true, deletedId: id });
+    }
+
+    // 11. Guestbook / 留言墙: GET /api/messages (anyone who can read)
     if (path === "/messages" && method === "GET") {
       const messages = await loadMessages(store);
       messages.sort((a, b) => (b.createdAt || "").localeCompare(a.createdAt || ""));
       return jsonResponse({ ok: true, messages });
     }
 
-    // 11. Guestbook / 留言墙: POST /api/messages (viewer & admin, supports anonymous)
+    // 12. Guestbook / 留言墙: POST /api/messages (anyone who can read, supports anonymous)
     if (path === "/messages" && method === "POST") {
       const body = await request.json().catch(() => ({}));
       const content = String(body.content || "").trim().slice(0, 300);
@@ -448,7 +560,7 @@ export async function onRequest(context) {
       return jsonResponse({ ok: true, message: msg }, 201);
     }
 
-    // 12. Guestbook like: POST /api/messages/:id/like (viewer & admin)
+    // 13. Guestbook like: POST /api/messages/:id/like
     const msgLikeMatch = path.match(/^\/messages\/([a-zA-Z0-9_-]+)\/like$/);
     if (msgLikeMatch && method === "POST") {
       const id = msgLikeMatch[1];
@@ -460,11 +572,11 @@ export async function onRequest(context) {
       return jsonResponse({ ok: true, likes: messages[idx].likes });
     }
 
-    // 13. Guestbook delete: DELETE /api/messages/:id (admin only)
+    // 14. Guestbook delete: DELETE /api/messages/:id (main admin only)
     const msgDeleteMatch = path.match(/^\/messages\/([a-zA-Z0-9_-]+)$/);
     if (msgDeleteMatch && method === "DELETE") {
-      if (session.role !== "admin") {
-        return jsonResponse({ error: "需要馆长口令才能删除留言" }, 403);
+      if (!isAdmin) {
+        return jsonResponse({ error: "需要主馆长权限才能删除留言" }, 403);
       }
       const id = msgDeleteMatch[1];
       const messages = await loadMessages(store);
