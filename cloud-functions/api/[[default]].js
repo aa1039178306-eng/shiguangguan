@@ -8,6 +8,10 @@ import crypto from "node:crypto";
 const STORE_NAME = "shiguangguan";
 const CONFIG_KEY = "data/config.json";
 const PHOTOS_KEY = "data/photos.json";
+const MESSAGES_KEY = "data/guestbook.json";
+
+const VALID_CATEGORIES = ["child", "family", "travel", "friends", "food", "milestones"];
+const VALID_NOTE_COLORS = ["cream", "sage", "pink", "sky"];
 
 const TOKEN_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
 
@@ -87,8 +91,9 @@ function publicConfig(cfg) {
   return {
     siteName: cfg.siteName || "时光馆",
     subtitle: cfg.subtitle || "在微风与阳光里，珍藏全家的温暖瞬间",
-    childName: cfg.childName || "宝贝",
+    childName: cfg.childName || "小宝",
     childBirthday: cfg.childBirthday || "",
+    albums: cfg.albums && typeof cfg.albums === "object" ? cfg.albums : {},
     updatedAt: cfg.updatedAt || cfg.createdAt,
   };
 }
@@ -119,6 +124,33 @@ async function loadOrInitConfig(store) {
 async function loadPhotos(store) {
   const data = await store.get(PHOTOS_KEY, { type: "json", consistency: "strong" });
   return Array.isArray(data) ? data : [];
+}
+
+async function loadMessages(store) {
+  const data = await store.get(MESSAGES_KEY, { type: "json", consistency: "strong" });
+  return Array.isArray(data) ? data : [];
+}
+
+function normalizeCategory(cat, fallback = "child") {
+  const val = String(cat || "").trim();
+  return VALID_CATEGORIES.includes(val) ? val : fallback;
+}
+
+function sanitizeAlbumsPatch(raw) {
+  if (!raw || typeof raw !== "object") return undefined;
+  const out = {};
+  for (const key of VALID_CATEGORIES) {
+    if (raw[key] && typeof raw[key] === "object") {
+      const title = String(raw[key].title || "").trim().slice(0, 16);
+      const subtitle = String(raw[key].subtitle || "").trim().slice(0, 24);
+      if (title || subtitle) {
+        out[key] = {};
+        if (title) out[key].title = title;
+        if (subtitle) out[key].subtitle = subtitle;
+      }
+    }
+  }
+  return out;
 }
 
 function sortPhotos(photos) {
@@ -225,6 +257,14 @@ export async function onRequest(context) {
     if (path === "/photos" && method === "GET") {
       const photos = sortPhotos(await loadPhotos(store));
       const totalBytes = photos.reduce((sum, p) => sum + (Number(p.bytes) || 0), 0);
+      const counts = {
+        child: photos.filter((p) => p.category === "child").length,
+        family: photos.filter((p) => p.category === "family").length,
+        travel: photos.filter((p) => p.category === "travel").length,
+        friends: photos.filter((p) => p.category === "friends").length,
+        food: photos.filter((p) => p.category === "food").length,
+        milestones: photos.filter((p) => p.category === "milestones" || p.isMilestone).length,
+      };
       return jsonResponse({
         ok: true,
         role: session.role,
@@ -232,9 +272,10 @@ export async function onRequest(context) {
         photos,
         stats: {
           total: photos.length,
-          childCount: photos.filter((p) => p.category === "child").length,
-          familyCount: photos.filter((p) => p.category === "family").length,
-          milestoneCount: photos.filter((p) => p.isMilestone).length,
+          counts,
+          childCount: counts.child,
+          familyCount: counts.family,
+          milestoneCount: counts.milestones,
           totalBytes,
         },
       });
@@ -264,7 +305,7 @@ export async function onRequest(context) {
       const now = new Date().toISOString();
       const photo = {
         id,
-        category: body.category === "family" ? "family" : "child",
+        category: normalizeCategory(body.category, "child"),
         title: String(body.title || "").trim().slice(0, 60),
         story: String(body.story || "").trim().slice(0, 600),
         takenDate: String(body.takenDate || now.slice(0, 10)).slice(0, 10),
@@ -314,7 +355,7 @@ export async function onRequest(context) {
       const cur = photos[idx];
       photos[idx] = {
         ...cur,
-        category: body.category === "family" ? "family" : body.category === "child" ? "child" : cur.category,
+        category: body.category !== undefined ? normalizeCategory(body.category, cur.category) : cur.category,
         title: body.title !== undefined ? String(body.title).trim().slice(0, 60) : cur.title,
         story: body.story !== undefined ? String(body.story).trim().slice(0, 600) : cur.story,
         takenDate: body.takenDate !== undefined ? String(body.takenDate).slice(0, 10) : cur.takenDate,
@@ -353,12 +394,14 @@ export async function onRequest(context) {
         return jsonResponse({ error: "需要馆长口令才能修改设置" }, 403);
       }
       const body = await request.json();
+      const albumsPatch = sanitizeAlbumsPatch(body.albums);
       const updated = {
         ...cfg,
         siteName: body.siteName !== undefined ? String(body.siteName).trim().slice(0, 24) || "时光馆" : cfg.siteName,
         subtitle: body.subtitle !== undefined ? String(body.subtitle).trim().slice(0, 60) : cfg.subtitle,
         childName: body.childName !== undefined ? String(body.childName).trim().slice(0, 20) || "宝贝" : cfg.childName,
         childBirthday: body.childBirthday !== undefined ? String(body.childBirthday).trim().slice(0, 10) : cfg.childBirthday,
+        albums: albumsPatch !== undefined ? albumsPatch : cfg.albums || {},
         updatedAt: new Date().toISOString(),
       };
       if (body.viewerPasscode && String(body.viewerPasscode).trim().length >= 3) {
@@ -369,6 +412,67 @@ export async function onRequest(context) {
       }
       await store.setJSON(CONFIG_KEY, updated, { consistency: "strong" });
       return jsonResponse({ ok: true, config: publicConfig(updated) });
+    }
+
+    // 10. Guestbook / 留言墙: GET /api/messages (viewer & admin)
+    if (path === "/messages" && method === "GET") {
+      const messages = await loadMessages(store);
+      messages.sort((a, b) => (b.createdAt || "").localeCompare(a.createdAt || ""));
+      return jsonResponse({ ok: true, messages });
+    }
+
+    // 11. Guestbook / 留言墙: POST /api/messages (viewer & admin, supports anonymous)
+    if (path === "/messages" && method === "POST") {
+      const body = await request.json().catch(() => ({}));
+      const content = String(body.content || "").trim().slice(0, 300);
+      if (!content) {
+        return jsonResponse({ error: "请写下一句温暖的留言再贴上去哦" }, 400);
+      }
+      const rawAuthor = String(body.author || "").trim().slice(0, 20);
+      const isAnonymous = Boolean(body.isAnonymous) || !rawAuthor;
+      const color = VALID_NOTE_COLORS.includes(body.color) ? body.color : "cream";
+
+      const msg = {
+        id: `m_${Date.now()}_${crypto.randomBytes(4).toString("hex")}`,
+        content,
+        author: isAnonymous ? "" : rawAuthor,
+        isAnonymous,
+        color,
+        likes: 0,
+        createdAt: new Date().toISOString(),
+      };
+
+      const messages = await loadMessages(store);
+      messages.unshift(msg);
+      await store.setJSON(MESSAGES_KEY, messages, { consistency: "strong" });
+      return jsonResponse({ ok: true, message: msg }, 201);
+    }
+
+    // 12. Guestbook like: POST /api/messages/:id/like (viewer & admin)
+    const msgLikeMatch = path.match(/^\/messages\/([a-zA-Z0-9_-]+)\/like$/);
+    if (msgLikeMatch && method === "POST") {
+      const id = msgLikeMatch[1];
+      const messages = await loadMessages(store);
+      const idx = messages.findIndex((m) => m.id === id);
+      if (idx === -1) return jsonResponse({ error: "未找到该留言" }, 404);
+      messages[idx].likes = (Number(messages[idx].likes) || 0) + 1;
+      await store.setJSON(MESSAGES_KEY, messages, { consistency: "strong" });
+      return jsonResponse({ ok: true, likes: messages[idx].likes });
+    }
+
+    // 13. Guestbook delete: DELETE /api/messages/:id (admin only)
+    const msgDeleteMatch = path.match(/^\/messages\/([a-zA-Z0-9_-]+)$/);
+    if (msgDeleteMatch && method === "DELETE") {
+      if (session.role !== "admin") {
+        return jsonResponse({ error: "需要馆长口令才能删除留言" }, 403);
+      }
+      const id = msgDeleteMatch[1];
+      const messages = await loadMessages(store);
+      const idx = messages.findIndex((m) => m.id === id);
+      if (idx === -1) return jsonResponse({ error: "未找到该留言" }, 404);
+      messages.splice(idx, 1);
+      await store.setJSON(MESSAGES_KEY, messages, { consistency: "strong" });
+      return jsonResponse({ ok: true, deletedId: id });
     }
 
     return jsonResponse({ error: "接口不存在", path, method }, 404);
