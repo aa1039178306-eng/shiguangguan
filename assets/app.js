@@ -1,6 +1,6 @@
 /**
- * 时光馆 - 前端主逻辑
- * 支持：EdgeOne Pages Cloud API（手机/电脑实时同步）+ 本地离线预览降级
+ * 时光馆 - 吉卜力原木书架版前端主逻辑
+ * 支持：6本主题精装相册、Web Audio 治愈八音盒/夏日微风、匿名留言墙、EdgeOne Cloud Blob 存储
  */
 (function () {
   "use strict";
@@ -9,38 +9,289 @@
   const STORAGE_ROLE_KEY = "sgg_role_v1";
   const LOCAL_DB_NAME = "shiguangguan_local_v1";
 
+  const ALBUM_DEFS = [
+    {
+      id: "child",
+      icon: "🌱",
+      defaultTitle: "拾芽集",
+      defaultSubtitle: "小宝成长记",
+      cover: "./assets/cover-child.jpg",
+      themeClass: "book-theme-child",
+      tags: ["萌照日常", "户外撒欢", "童言童语", "生日纪念", "学会新技能", "校园生活"],
+    },
+    {
+      id: "family",
+      icon: "🏡",
+      defaultTitle: "灯火可亲",
+      defaultSubtitle: "全家团圆日常",
+      cover: "./assets/cover-family.jpg",
+      themeClass: "book-theme-family",
+      tags: ["全家福", "三代同堂", "团圆过年", "周末宅家", "家庭庆生", "温暖日常"],
+    },
+    {
+      id: "travel",
+      icon: "🚂",
+      defaultTitle: "山海行囊",
+      defaultSubtitle: "旅行与远方",
+      cover: "./assets/cover-travel.jpg",
+      themeClass: "book-theme-travel",
+      tags: ["海边踏浪", "自驾出游", "公园野餐", "山林徒步", "高铁火车", "风景打卡"],
+    },
+    {
+      id: "friends",
+      icon: "⛵",
+      defaultTitle: "清风故人",
+      defaultSubtitle: "挚友相聚时光",
+      cover: "./assets/cover-friends.jpg",
+      themeClass: "book-theme-friends",
+      tags: ["老友重逢", "露营烧烤", "下午茶", "聚会干杯", "闺蜜兄弟", "毕业纪念"],
+    },
+    {
+      id: "food",
+      icon: "🍲",
+      defaultTitle: "人间小灶",
+      defaultSubtitle: "舌尖小确幸",
+      cover: "./assets/cover-food.jpg",
+      themeClass: "book-theme-food",
+      tags: ["家常拿手菜", "宝宝辅食", "火锅烧烤", "甜品烘焙", "探店打卡", "早餐时光"],
+    },
+    {
+      id: "milestones",
+      icon: "✨",
+      defaultTitle: "星光胶囊",
+      defaultSubtitle: "人生高光大事记",
+      cover: "./assets/cover-milestones.jpg",
+      themeClass: "book-theme-milestones",
+      tags: ["满月百天", "周岁抓周", "第一次走路", "入园开学", "乔迁新居", "重要纪念日"],
+    },
+  ];
+
   const DEFAULT_CONFIG = {
     siteName: "时光馆",
     subtitle: "在微风与阳光里，珍藏全家的温暖瞬间",
     childName: "小宝",
     childBirthday: "",
-  };
-
-  const QUICK_TAGS = {
-    child: ["萌照日常", "户外撒欢", "童言童语", "生日纪念", "学会新技能", "校园生活"],
-    family: ["全家福", "家庭旅行", "团圆节日", "周末时光", "美食聚餐", "日常碎片"],
+    albums: {},
   };
 
   const state = {
-    mode: "cloud", // "cloud" | "local"
+    mode: "cloud",
     token: localStorage.getItem(STORAGE_TOKEN_KEY) || "",
     role: localStorage.getItem(STORAGE_ROLE_KEY) || "",
     config: { ...DEFAULT_CONFIG },
     photos: [],
-    stats: { total: 0, childCount: 0, familyCount: 0, milestoneCount: 0, totalBytes: 0 },
-    activeTab: "child", // "child" | "family" | "all"
+    messages: [],
+    stats: { total: 0, counts: {}, milestoneCount: 0, totalBytes: 0 },
+    currentView: "home", // "home" | "album"
+    activeAlbum: "child", // "child" | "family" | "travel" | "friends" | "food" | "milestones" | "all"
     activeYear: "all",
-    activeFilter: "all", // "all" | "milestone" | tagName
+    activeFilter: "all",
     searchQuery: "",
-    viewMode: "timeline", // "timeline" | "grid"
-    selectedFiles: [], // [{ file, previewUrl, takenDate }]
+    viewMode: "timeline",
+    selectedFiles: [],
     dateManuallyEdited: false,
+    uploadCategory: "child",
+    noteColor: "cream",
     lightboxIndex: -1,
     filteredPhotos: [],
     editingPhotoId: null,
   };
 
   const $ = (id) => document.getElementById(id);
+
+  function getAlbumMeta(id) {
+    if (id === "all") {
+      return {
+        id: "all",
+        icon: "✨",
+        title: "全部时光记忆",
+        subtitle: "所有相册的珍藏合集",
+        cover: "./assets/hero-ghibli.jpg",
+        themeClass: "book-theme-family",
+        tags: [],
+      };
+    }
+    const def = ALBUM_DEFS.find((a) => a.id === id) || ALBUM_DEFS[0];
+    const custom = (state.config.albums && state.config.albums[def.id]) || {};
+    return {
+      ...def,
+      title: custom.title || def.defaultTitle,
+      subtitle: custom.subtitle || def.defaultSubtitle,
+    };
+  }
+
+  // =========================
+  // WEB AUDIO: GHIBLI MUSIC BOX & SUMMER BREEZE
+  // =========================
+  const soundEngine = {
+    mode: "off", // "off" | "musicbox" | "breeze"
+    ctx: null,
+    masterGain: null,
+    timerId: null,
+    noiseNode: null,
+    noteIdx: 0,
+
+    ensureContext() {
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (!AudioCtx) return null;
+      if (!this.ctx) {
+        this.ctx = new AudioCtx();
+        this.masterGain = this.ctx.createGain();
+        this.masterGain.gain.value = 0.24;
+        this.masterGain.connect(this.ctx.destination);
+      }
+      if (this.ctx.state === "suspended") {
+        this.ctx.resume().catch(() => {});
+      }
+      return this.ctx;
+    },
+
+    stop() {
+      if (this.timerId) {
+        clearInterval(this.timerId);
+        this.timerId = null;
+      }
+      if (this.noiseNode) {
+        try { this.noiseNode.stop(); } catch {}
+        try { this.noiseNode.disconnect(); } catch {}
+        this.noiseNode = null;
+      }
+    },
+
+    playTone(freq, duration = 1.6, vol = 0.14) {
+      if (!this.ctx || !this.masterGain || freq <= 0) return;
+      const now = this.ctx.currentTime;
+      const osc1 = this.ctx.createOscillator();
+      const osc2 = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+
+      osc1.type = "sine";
+      osc1.frequency.setValueAtTime(freq, now);
+      osc2.type = "triangle";
+      osc2.frequency.setValueAtTime(freq * 2, now);
+
+      const g2 = this.ctx.createGain();
+      g2.gain.value = 0.12;
+      osc2.connect(g2);
+      g2.connect(gain);
+      osc1.connect(gain);
+
+      gain.gain.setValueAtTime(0.0001, now);
+      gain.gain.exponentialRampToValueAtTime(vol, now + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
+
+      gain.connect(this.masterGain);
+      osc1.start(now);
+      osc2.start(now);
+      osc1.stop(now + duration + 0.05);
+      osc2.stop(now + duration + 0.05);
+    },
+
+    startMusicBox() {
+      this.stop();
+      const ctx = this.ensureContext();
+      if (!ctx) return showToast("当前浏览器不支持音频播放");
+      // Gentle Ghibli-inspired waltz/music-box pentatonic melody (C5 major/pentatonic)
+      const melody = [
+        659.25, 783.99, 880.0, 0,
+        783.99, 659.25, 587.33, 523.25,
+        587.33, 659.25, 783.99, 0,
+        659.25, 587.33, 523.25, 0,
+        880.0, 1046.5, 987.77, 783.99,
+        659.25, 783.99, 587.33, 0,
+        523.25, 587.33, 659.25, 783.99,
+        587.33, 523.25, 0, 0,
+      ];
+      this.noteIdx = 0;
+      this.playTone(melody[0], 1.7, 0.16);
+      this.timerId = setInterval(() => {
+        if (document.hidden || this.mode !== "musicbox") return;
+        this.noteIdx = (this.noteIdx + 1) % melody.length;
+        const f = melody[this.noteIdx];
+        if (f > 0) this.playTone(f, 1.8, 0.15);
+      }, 520);
+    },
+
+    startBreeze() {
+      this.stop();
+      const ctx = this.ensureContext();
+      if (!ctx) return showToast("当前浏览器不支持音频播放");
+
+      // Soft pink-ish filtered wind noise
+      const bufferSize = ctx.sampleRate * 3;
+      const buffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
+      const data = buffer.getChannelData(0);
+      let lastOut = 0;
+      for (let i = 0; i < bufferSize; i++) {
+        const white = Math.random() * 2 - 1;
+        data[i] = (lastOut + 0.02 * white) / 1.02;
+        lastOut = data[i];
+        data[i] *= 2.8;
+      }
+
+      const noise = ctx.createBufferSource();
+      noise.buffer = buffer;
+      noise.loop = true;
+
+      const filter = ctx.createBiquadFilter();
+      filter.type = "lowpass";
+      filter.frequency.value = 420;
+
+      const gain = ctx.createGain();
+      gain.gain.value = 0.25;
+
+      noise.connect(filter);
+      filter.connect(gain);
+      gain.connect(this.masterGain);
+      noise.start();
+      this.noiseNode = noise;
+
+      // Occasional glass wind chime sparkle
+      const chimes = [1046.5, 1174.66, 1318.51, 1567.98, 1760.0];
+      this.timerId = setInterval(() => {
+        if (document.hidden || this.mode !== "breeze") return;
+        if (Math.random() < 0.65) {
+          const f = chimes[Math.floor(Math.random() * chimes.length)];
+          this.playTone(f, 2.2, 0.08);
+        }
+      }, 2400);
+    },
+
+    cycle() {
+      if (this.mode === "off") {
+        this.mode = "musicbox";
+        this.startMusicBox();
+        showToast("🎐 已开启：治愈八音盒");
+      } else if (this.mode === "musicbox") {
+        this.mode = "breeze";
+        this.startBreeze();
+        showToast("🍃 已切换：夏日微风与风铃");
+      } else {
+        this.mode = "off";
+        this.stop();
+        showToast("🔇 已静音");
+      }
+      this.updateUI();
+    },
+
+    updateUI() {
+      const btn = $("btnMusic");
+      const icon = $("musicIcon");
+      const label = $("musicLabel");
+      if (!btn) return;
+      btn.classList.toggle("playing", this.mode !== "off");
+      if (this.mode === "musicbox") {
+        icon.textContent = "🎐";
+        label.textContent = "八音盒";
+      } else if (this.mode === "breeze") {
+        icon.textContent = "🍃";
+        label.textContent = "夏日风";
+      } else {
+        icon.textContent = "🎵";
+        label.textContent = "静音";
+      }
+    },
+  };
 
   // =========================
   // UTILITIES
@@ -68,6 +319,15 @@
     return `${parts[0]}年${parseInt(parts[1], 10)}月${parseInt(parts[2], 10)}日`;
   }
 
+  function formatDateTimeShort(isoStr) {
+    if (!isoStr) return "";
+    const d = new Date(isoStr);
+    if (isNaN(d.getTime())) return "";
+    return `${d.getMonth() + 1}月${d.getDate()}日 ${String(d.getHours()).padStart(2, "0")}:${String(
+      d.getMinutes()
+    ).padStart(2, "0")}`;
+  }
+
   function formatBytes(bytes) {
     const n = Number(bytes) || 0;
     if (n < 1024) return `${n} B`;
@@ -89,10 +349,7 @@
 
     let years = t.getFullYear() - b.getFullYear();
     let months = t.getMonth() - b.getMonth();
-    let days = t.getDate() - b.getDate();
-    if (days < 0) {
-      months -= 1;
-    }
+    if (t.getDate() < b.getDate()) months -= 1;
     if (months < 0) {
       years -= 1;
       months += 12;
@@ -106,38 +363,30 @@
     if (!birthdayStr) return null;
     const b = new Date(birthdayStr + "T00:00:00");
     if (isNaN(b.getTime())) return null;
-    const now = new Date();
-    const diff = Math.floor((now - b) / 86400000);
+    const diff = Math.floor((new Date() - b) / 86400000);
     return diff >= 0 ? diff + 1 : null;
   }
 
   function todayISO() {
     const d = new Date();
-    const y = d.getFullYear();
-    const m = String(d.getMonth() + 1).padStart(2, "0");
-    const day = String(d.getDate()).padStart(2, "0");
-    return `${y}-${m}-${day}`;
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(
+      d.getDate()
+    ).padStart(2, "0")}`;
   }
 
-  // Lightweight EXIF DateTimeOriginal extractor for JPEG files
   async function extractExifDate(file) {
     try {
       const slice = file.slice(0, 131072);
       const buf = await slice.arrayBuffer();
       const view = new DataView(buf);
       if (view.byteLength < 12 || view.getUint16(0, false) !== 0xffd8) return null;
-
       let offset = 2;
       while (offset + 4 < view.byteLength) {
         const marker = view.getUint16(offset, false);
         offset += 2;
         if (marker === 0xffe1) {
-          // APP1 Exif
           const exifStart = offset + 2;
-          if (
-            exifStart + 6 < view.byteLength &&
-            view.getUint32(exifStart, false) === 0x45786966
-          ) {
+          if (exifStart + 6 < view.byteLength && view.getUint32(exifStart, false) === 0x45786966) {
             const tiffStart = exifStart + 6;
             const little = view.getUint16(tiffStart, false) === 0x4949;
             const firstIfd = view.getUint32(tiffStart + 4, little);
@@ -145,16 +394,10 @@
             if (dateStr) return dateStr;
           }
           break;
-        } else if ((marker & 0xff00) !== 0xff00) {
-          break;
-        } else {
-          const size = view.getUint16(offset, false);
-          offset += size;
-        }
+        } else if ((marker & 0xff00) !== 0xff00) break;
+        else offset += view.getUint16(offset, false);
       }
-    } catch {
-      // Fallback to lastModified
-    }
+    } catch {}
     if (file.lastModified) {
       const d = new Date(file.lastModified);
       if (!isNaN(d.getTime())) {
@@ -181,7 +424,6 @@
     const entries = view.getUint16(ifdOffset, little);
     let exifIfdPtr = null;
     let fallbackDate = null;
-
     for (let i = 0; i < entries; i++) {
       const entry = ifdOffset + 2 + i * 12;
       if (entry + 12 > view.byteLength) break;
@@ -206,7 +448,6 @@
     return fallbackDate;
   }
 
-  // Client-side Canvas compression (full + thumbnail)
   function compressImage(file, maxSide, quality) {
     return new Promise((resolve, reject) => {
       const url = URL.createObjectURL(file);
@@ -216,13 +457,8 @@
           let w = img.naturalWidth || img.width;
           let h = img.naturalHeight || img.height;
           if (w > maxSide || h > maxSide) {
-            if (w >= h) {
-              h = Math.round((h * maxSide) / w);
-              w = maxSide;
-            } else {
-              w = Math.round((w * maxSide) / h);
-              h = maxSide;
-            }
+            if (w >= h) { h = Math.round((h * maxSide) / w); w = maxSide; }
+            else { w = Math.round((w * maxSide) / h); h = maxSide; }
           }
           const canvas = document.createElement("canvas");
           canvas.width = w;
@@ -248,7 +484,7 @@
   }
 
   // =========================
-  // LOCAL INDEXEDDB FALLBACK (when opened locally without Cloud Functions)
+  // LOCAL INDEXEDDB FALLBACK
   // =========================
   const localBackend = {
     dbPromise: null,
@@ -293,12 +529,11 @@
       });
     },
     async getConfig() {
-      const cfg = (await this.get("config")) || {
+      return (await this.get("config")) || {
         ...DEFAULT_CONFIG,
         viewerPass: "2026",
         adminPass: "8888",
       };
-      return cfg;
     },
     async login(passcode) {
       const cfg = await this.getConfig();
@@ -314,18 +549,20 @@
       const photos = (await this.get("photos")) || [];
       photos.sort((a, b) => (b.takenDate || "").localeCompare(a.takenDate || ""));
       const totalBytes = photos.reduce((s, p) => s + (p.bytes || 0), 0);
+      const counts = {
+        child: photos.filter((p) => p.category === "child").length,
+        family: photos.filter((p) => p.category === "family").length,
+        travel: photos.filter((p) => p.category === "travel").length,
+        friends: photos.filter((p) => p.category === "friends").length,
+        food: photos.filter((p) => p.category === "food").length,
+        milestones: photos.filter((p) => p.category === "milestones" || p.isMilestone).length,
+      };
       return {
         ok: true,
         role: state.role,
         config: cfg,
         photos,
-        stats: {
-          total: photos.length,
-          childCount: photos.filter((p) => p.category === "child").length,
-          familyCount: photos.filter((p) => p.category === "family").length,
-          milestoneCount: photos.filter((p) => p.isMilestone).length,
-          totalBytes,
-        },
+        stats: { total: photos.length, counts, milestoneCount: counts.milestones, totalBytes },
       };
     },
     async addPhoto(payload) {
@@ -364,8 +601,7 @@
     },
     async deletePhoto(id) {
       const photos = (await this.get("photos")) || [];
-      const next = photos.filter((p) => p.id !== id);
-      await this.set("photos", next);
+      await this.set("photos", photos.filter((p) => p.id !== id));
       await this.del(`full:${id}`);
       await this.del(`thumb:${id}`);
       return { ok: true };
@@ -386,31 +622,62 @@
         subtitle: patch.subtitle !== undefined ? patch.subtitle : cfg.subtitle,
         childName: patch.childName || cfg.childName,
         childBirthday: patch.childBirthday !== undefined ? patch.childBirthday : cfg.childBirthday,
+        albums: patch.albums !== undefined ? patch.albums : cfg.albums || {},
       };
       if (patch.viewerPasscode) next.viewerPass = patch.viewerPasscode;
       if (patch.adminPasscode) next.adminPass = patch.adminPasscode;
       await this.set("config", next);
       return { ok: true, config: next };
     },
+    async listMessages() {
+      const msgs = (await this.get("messages")) || [];
+      msgs.sort((a, b) => (b.createdAt || "").localeCompare(a.createdAt || ""));
+      return { ok: true, messages: msgs };
+    },
+    async addMessage(payload) {
+      const content = String(payload.content || "").trim();
+      if (!content) throw new Error("请写下一句温暖的留言再贴上去哦");
+      const rawAuthor = String(payload.author || "").trim().slice(0, 20);
+      const isAnonymous = Boolean(payload.isAnonymous) || !rawAuthor;
+      const msg = {
+        id: `lm_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        content,
+        author: isAnonymous ? "" : rawAuthor,
+        isAnonymous,
+        color: payload.color || "cream",
+        likes: 0,
+        createdAt: new Date().toISOString(),
+      };
+      const msgs = (await this.get("messages")) || [];
+      msgs.unshift(msg);
+      await this.set("messages", msgs);
+      return { ok: true, message: msg };
+    },
+    async likeMessage(id) {
+      const msgs = (await this.get("messages")) || [];
+      const idx = msgs.findIndex((m) => m.id === id);
+      if (idx === -1) throw new Error("未找到该留言");
+      msgs[idx].likes = (msgs[idx].likes || 0) + 1;
+      await this.set("messages", msgs);
+      return { ok: true, likes: msgs[idx].likes };
+    },
+    async deleteMessage(id) {
+      const msgs = (await this.get("messages")) || [];
+      await this.set("messages", msgs.filter((m) => m.id !== id));
+      return { ok: true };
+    },
   };
 
   // =========================
-  // UNIFIED API CLIENT
+  // API CLIENT
   // =========================
   async function apiFetch(path, options = {}) {
-    const headers = {
-      "Content-Type": "application/json",
-      ...(options.headers || {}),
-    };
-    if (state.token) {
-      headers.Authorization = `Bearer ${state.token}`;
-    }
+    const headers = { "Content-Type": "application/json", ...(options.headers || {}) };
+    if (state.token) headers.Authorization = `Bearer ${state.token}`;
     const res = await fetch(`/api${path}`, { ...options, headers });
     const text = await res.text();
     let data = {};
-    try {
-      data = JSON.parse(text);
-    } catch {
+    try { data = JSON.parse(text); } catch {
       throw new Error(res.ok ? "响应格式异常" : `请求失败 (${res.status})`);
     }
     if (!res.ok) {
@@ -451,7 +718,6 @@
     startDandelions();
     bindEvents();
 
-    // Detect cloud API vs local preview
     try {
       const res = await fetch("/api/health", { cache: "no-store" });
       if (!res.ok) throw new Error("no cloud");
@@ -459,9 +725,7 @@
       if (data && data.ok && data.mode === "cloud") {
         state.mode = "cloud";
         if (data.config) state.config = { ...DEFAULT_CONFIG, ...data.config };
-      } else {
-        throw new Error("no cloud");
-      }
+      } else throw new Error("no cloud");
     } catch {
       state.mode = "local";
       state.config = { ...DEFAULT_CONFIG, ...(await localBackend.getConfig()) };
@@ -470,7 +734,6 @@
 
     applyBranding();
 
-    // Try auto-resume session
     if (state.token) {
       try {
         if (state.mode === "cloud") {
@@ -501,7 +764,8 @@
     $("gateScreen").classList.add("hidden");
     $("appShell").classList.remove("hidden");
     updateRoleUI();
-    await loadPhotos();
+    await Promise.all([loadPhotos(), loadMessages()]);
+    showHomeView();
   }
 
   function applyBranding() {
@@ -513,7 +777,6 @@
     $("topBrandName").textContent = name;
     $("heroTitle").textContent = name;
     $("heroSubtitle").textContent = sub;
-    $("tabChildLabel").textContent = `${state.config.childName || "宝贝"}成长`;
   }
 
   function updateRoleUI() {
@@ -525,6 +788,7 @@
     $("btnTopUpload").classList.toggle("hidden", !isAdmin);
     $("btnSettings").classList.toggle("hidden", !isAdmin);
     $("fabUpload").classList.toggle("hidden", !isAdmin);
+    $("btnAlbumUpload").classList.toggle("hidden", !isAdmin);
   }
 
   async function handleLogin(e) {
@@ -542,10 +806,7 @@
     try {
       const res =
         state.mode === "cloud"
-          ? await apiFetch("/auth/login", {
-              method: "POST",
-              body: JSON.stringify({ passcode }),
-            })
+          ? await apiFetch("/auth/login", { method: "POST", body: JSON.stringify({ passcode }) })
           : await localBackend.login(passcode);
 
       saveSession(res.token, res.role);
@@ -562,60 +823,204 @@
   }
 
   // =========================
-  // DATA LOADING & RENDERING
+  // DATA LOADING & VIEWS
   // =========================
   async function loadPhotos() {
     try {
       const res =
-        state.mode === "cloud"
-          ? await apiFetch("/photos")
-          : await localBackend.listPhotos();
+        state.mode === "cloud" ? await apiFetch("/photos") : await localBackend.listPhotos();
       state.photos = res.photos || [];
       state.stats = res.stats || state.stats;
       if (res.config) state.config = { ...DEFAULT_CONFIG, ...res.config };
       applyBranding();
       renderStats();
-      renderFilters();
-      renderPhotos();
+      renderBookshelf();
+      renderRecentStrip();
+      if (state.currentView === "album") {
+        renderAlbumBanner();
+        renderAlbumQuickSwitch();
+        renderFilters();
+        renderPhotos();
+      }
     } catch (err) {
       showToast(err.message || "加载照片失败");
     }
   }
 
-  function renderStats() {
-    $("countChild").textContent = state.stats.childCount || 0;
-    $("countFamily").textContent = state.stats.familyCount || 0;
-    $("countAll").textContent = state.stats.total || 0;
+  async function loadMessages() {
+    try {
+      const res =
+        state.mode === "cloud" ? await apiFetch("/messages") : await localBackend.listMessages();
+      state.messages = res.messages || [];
+      renderStats();
+      renderGuestbook();
+    } catch (err) {
+      showToast(err.message || "加载留言墙失败");
+    }
+  }
 
+  function renderStats() {
+    $("allCountChip").textContent = state.stats.total || 0;
     const chips = [
-      `<span class="stat-chip">📸 共珍藏 <strong>${state.stats.total || 0}</strong> 个瞬间</span>`,
+      `<span class="stat-chip">📚 共珍藏 <strong>${state.stats.total || 0}</strong> 张照片</span>`,
       `<span class="stat-chip">🌟 里程碑 <strong>${state.stats.milestoneCount || 0}</strong> 处</span>`,
+      `<span class="stat-chip">📮 留言墙 <strong>${state.messages.length || 0}</strong> 张便签</span>`,
     ];
     const days = calcDaysSinceBirth(state.config.childBirthday);
     if (days !== null) {
       chips.unshift(
-        `<span class="stat-chip">🌱 陪伴${escapeHtml(state.config.childName || "宝贝")}成长的第 <strong>${days}</strong> 天</span>`
+        `<span class="stat-chip">🌱 陪伴${escapeHtml(state.config.childName || "小宝")}成长的第 <strong>${days}</strong> 天</span>`
       );
     }
     $("heroStats").innerHTML = chips.join("");
   }
 
-  function getScopedPhotos() {
-    return state.photos.filter((p) => {
-      if (state.activeTab === "child" && p.category !== "child") return false;
-      if (state.activeTab === "family" && p.category !== "family") return false;
-      return true;
+  function showHomeView() {
+    state.currentView = "home";
+    $("homeView").classList.remove("hidden");
+    $("albumView").classList.add("hidden");
+    renderBookshelf();
+    renderRecentStrip();
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  }
+
+  function openAlbum(albumId) {
+    state.currentView = "album";
+    state.activeAlbum = albumId || "all";
+    state.activeYear = "all";
+    state.activeFilter = "all";
+    state.searchQuery = "";
+    $("searchInput").value = "";
+    $("homeView").classList.add("hidden");
+    $("albumView").classList.remove("hidden");
+    renderAlbumBanner();
+    renderAlbumQuickSwitch();
+    renderFilters();
+    renderPhotos();
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  }
+
+  // =========================
+  // RENDER BOOKSHELF & RECENT
+  // =========================
+  function renderBookshelf() {
+    const counts = state.stats.counts || {};
+    const html = ALBUM_DEFS.map((def) => {
+      const meta = getAlbumMeta(def.id);
+      const count = counts[def.id] || 0;
+      return `
+        <button type="button" class="book-card ${meta.themeClass}" data-album="${def.id}">
+          <div class="book-rivets"><span></span><span></span><span></span></div>
+          <div class="book-head">
+            <span class="book-sub-pill">${meta.icon} ${escapeHtml(meta.subtitle)}</span>
+            <span class="book-count-pill">${count} 张</span>
+          </div>
+          <h3 class="book-title">《${escapeHtml(meta.title)}》</h3>
+          <div class="book-cover-frame">
+            <img src="${meta.cover}" alt="${escapeHtml(meta.title)}" />
+          </div>
+          <div class="book-foot">
+            <span>翻开相册</span>
+            <span>→</span>
+          </div>
+        </button>
+      `;
+    }).join("");
+
+    const grid = $("bookshelfGrid");
+    grid.innerHTML = html;
+    grid.querySelectorAll("[data-album]").forEach((btn) => {
+      btn.addEventListener("click", () => openAlbum(btn.dataset.album));
     });
+  }
+
+  function renderRecentStrip() {
+    const strip = $("recentStrip");
+    const moreBtn = $("btnRecentMore");
+    const latest = state.photos.slice(0, 8);
+    if (latest.length === 0) {
+      moreBtn.classList.add("hidden");
+      strip.innerHTML = `<div class="recent-empty">🍃 书房还空着第一页——点右下角「记下此刻」上传第一张家庭或宝宝成长照吧！</div>`;
+      return;
+    }
+    moreBtn.classList.toggle("hidden", state.photos.length <= 4);
+    strip.innerHTML = latest
+      .map((p, idx) => {
+        const meta = getAlbumMeta(p.category);
+        return `
+          <div class="recent-polaroid" data-recent="${idx}">
+            <img src="${mediaUrl(p, "thumb")}" alt="${escapeHtml(p.title || "时光剪影")}" loading="lazy" />
+            <div class="recent-cap">${escapeHtml(p.title || meta.title)}</div>
+            <div class="recent-sub">
+              <span>${meta.icon} ${escapeHtml(meta.title)}</span>
+              <span>${escapeHtml((p.takenDate || "").slice(5))}</span>
+            </div>
+          </div>
+        `;
+      })
+      .join("");
+
+    strip.querySelectorAll("[data-recent]").forEach((el) => {
+      el.addEventListener("click", () => {
+        state.filteredPhotos = latest;
+        openLightbox(Number(el.dataset.recent));
+      });
+    });
+  }
+
+  // =========================
+  // RENDER ALBUM DETAIL
+  // =========================
+  function renderAlbumBanner() {
+    const meta = getAlbumMeta(state.activeAlbum);
+    const scoped = getScopedPhotos();
+    const banner = $("albumBanner");
+    banner.className = `album-banner ${meta.themeClass}`;
+    banner.innerHTML = `
+      <img class="album-banner-img" src="${meta.cover}" alt="${escapeHtml(meta.title)}" />
+      <div>
+        <span class="book-sub-pill">${meta.icon} ${escapeHtml(meta.subtitle)} · ${scoped.length} 张记忆</span>
+        <h2 class="album-banner-title">《${escapeHtml(meta.title)}》</h2>
+        <p class="album-banner-desc">${
+          meta.id === "milestones"
+            ? "自动收录所有重要里程碑瞬间与专门存入这本相册的大日子"
+            : meta.id === "child"
+            ? `记录${escapeHtml(state.config.childName || "小宝")}的每一次成长与可爱瞬间`
+            : "按时间与年份珍藏在这本精装绘本里的温暖画面"
+        }</p>
+      </div>
+    `;
+  }
+
+  function renderAlbumQuickSwitch() {
+    const pills = [
+      ...ALBUM_DEFS.map((a) => {
+        const m = getAlbumMeta(a.id);
+        return `<button type="button" class="quick-album-pill ${state.activeAlbum === a.id ? "active" : ""}" data-switch="${a.id}">${m.icon} ${escapeHtml(m.title)}</button>`;
+      }),
+      `<button type="button" class="quick-album-pill ${state.activeAlbum === "all" ? "active" : ""}" data-switch="all">✨ 全部记忆</button>`,
+    ];
+    const bar = $("albumQuickSwitch");
+    bar.innerHTML = pills.join("");
+    bar.querySelectorAll("[data-switch]").forEach((b) => {
+      b.addEventListener("click", () => openAlbum(b.dataset.switch));
+    });
+  }
+
+  function getScopedPhotos() {
+    if (state.activeAlbum === "all") return state.photos;
+    if (state.activeAlbum === "milestones") {
+      return state.photos.filter((p) => p.category === "milestones" || p.isMilestone);
+    }
+    return state.photos.filter((p) => p.category === state.activeAlbum);
   }
 
   function renderFilters() {
     const scoped = getScopedPhotos();
-    const years = Array.from(
-      new Set(scoped.map((p) => (p.takenDate || "").slice(0, 4)).filter(Boolean))
-    ).sort((a, b) => b.localeCompare(a));
-
+    const years = Array.from(new Set(scoped.map((p) => (p.takenDate || "").slice(0, 4)).filter(Boolean))).sort((a, b) =>
+      b.localeCompare(a)
+    );
     const tags = Array.from(new Set(scoped.map((p) => p.tag).filter(Boolean)));
-
     const parts = [];
     parts.push(
       `<button class="pill ${state.activeYear === "all" && state.activeFilter === "all" ? "active" : ""}" data-reset="1">全部</button>`
@@ -624,14 +1029,10 @@
       `<button class="pill milestone-pill ${state.activeFilter === "milestone" ? "active" : ""}" data-filter="milestone">🌟 里程碑</button>`
     );
     years.forEach((y) => {
-      parts.push(
-        `<button class="pill ${state.activeYear === y ? "active" : ""}" data-year="${y}">${y}年</button>`
-      );
+      parts.push(`<button class="pill ${state.activeYear === y ? "active" : ""}" data-year="${y}">${y}年</button>`);
     });
     tags.forEach((t) => {
-      parts.push(
-        `<button class="pill ${state.activeFilter === t ? "active" : ""}" data-filter="${escapeHtml(t)}"># ${escapeHtml(t)}</button>`
-      );
+      parts.push(`<button class="pill ${state.activeFilter === t ? "active" : ""}" data-filter="${escapeHtml(t)}"># ${escapeHtml(t)}</button>`);
     });
 
     const bar = $("filterPills");
@@ -655,13 +1056,9 @@
   function renderPhotos() {
     const q = state.searchQuery.trim().toLowerCase();
     const list = getScopedPhotos().filter((p) => {
-      if (state.activeYear !== "all" && !(p.takenDate || "").startsWith(state.activeYear)) {
-        return false;
-      }
+      if (state.activeYear !== "all" && !(p.takenDate || "").startsWith(state.activeYear)) return false;
       if (state.activeFilter === "milestone" && !p.isMilestone) return false;
-      if (state.activeFilter !== "all" && state.activeFilter !== "milestone" && p.tag !== state.activeFilter) {
-        return false;
-      }
+      if (state.activeFilter !== "all" && state.activeFilter !== "milestone" && p.tag !== state.activeFilter) return false;
       if (q) {
         const hay = `${p.title || ""} ${p.story || ""} ${p.location || ""} ${p.tag || ""} ${p.takenDate || ""}`.toLowerCase();
         if (!hay.includes(q)) return false;
@@ -674,31 +1071,19 @@
 
     if (list.length === 0) {
       const isAdmin = state.role === "admin";
-      const hasAny = state.photos.length > 0;
       stage.innerHTML = `
         <div class="empty-state">
-          <div class="empty-art">${hasAny ? "🍃" : "🏡"}</div>
-          <h3>${hasAny ? "这里还没有符合条件的记忆" : "风吹过山坡，第一页正等你写下"}</h3>
-          <p>${
-            hasAny
-              ? "换一个筛选条件看看，或者记录下新的瞬间吧。"
-              : "手机和电脑都可以随时上传全家福与宝宝的成长照片，云端永久同步珍藏。"
-          }</p>
-          ${
-            isAdmin
-              ? `<button class="btn-primary" id="emptyUploadBtn">📸 上传第一张照片</button>`
-              : `<button class="btn-secondary" id="emptySwitchAdminBtn">🔑 切换馆长口令上传照片</button>`
-          }
+          <div class="empty-art">🍃</div>
+          <h3>这本相册里还没有照片哦</h3>
+          <p>风吹过山坡，第一页正等你写下温暖的瞬间。</p>
+          ${isAdmin ? `<button class="btn-primary" id="emptyUploadBtn">📸 传第一张照片到这本相册</button>` : ""}
         </div>
       `;
       const upBtn = $("emptyUploadBtn");
-      if (upBtn) upBtn.addEventListener("click", openUploadModal);
-      const swBtn = $("emptySwitchAdminBtn");
-      if (swBtn) swBtn.addEventListener("click", () => { clearSession(); showGate(); });
+      if (upBtn) upBtn.addEventListener("click", () => openUploadModal(state.activeAlbum));
       return;
     }
 
-    // Group by Year
     const groups = new Map();
     list.forEach((p, idx) => {
       const year = (p.takenDate || "未知年份").slice(0, 4);
@@ -708,7 +1093,6 @@
 
     const tapes = ["", "tape-sky", "tape-honey", "tape-rose"];
     let html = "";
-
     groups.forEach((items, year) => {
       const containerClass = state.viewMode === "timeline" ? "photo-timeline" : "photo-grid";
       html += `
@@ -722,10 +1106,9 @@
             ${items
               .map(({ photo, index }) => {
                 const tape = tapes[index % tapes.length];
+                const meta = getAlbumMeta(photo.category);
                 const ageText =
-                  photo.category === "child"
-                    ? calcChildAge(state.config.childBirthday, photo.takenDate)
-                    : "";
+                  photo.category === "child" ? calcChildAge(state.config.childBirthday, photo.takenDate) : "";
                 const cardHtml = `
                   <article class="photo-card ${tape}">
                     <div class="photo-frame" data-open="${index}">
@@ -738,9 +1121,7 @@
                     <div class="photo-meta">
                       <div class="meta-top">
                         <span>📅 ${escapeHtml(formatDateCN(photo.takenDate))}</span>
-                        <span class="meta-cat ${photo.category}">
-                          ${photo.category === "child" ? `🌱 ${escapeHtml(state.config.childName || "成长")}` : "🏡 全家时光"}
-                        </span>
+                        <span class="meta-cat">${meta.icon} ${escapeHtml(meta.title)}</span>
                       </div>
                       ${photo.title ? `<h3 class="photo-title">${escapeHtml(photo.title)}</h3>` : ""}
                       ${photo.story ? `<p class="photo-story">${escapeHtml(photo.story)}</p>` : ""}
@@ -768,8 +1149,6 @@
     });
 
     stage.innerHTML = html;
-
-    // Bind open lightbox & like clicks
     stage.querySelectorAll("[data-open]").forEach((el) => {
       el.addEventListener("click", () => openLightbox(Number(el.dataset.open)));
     });
@@ -804,9 +1183,125 @@
   }
 
   // =========================
-  // UPLOAD MODAL (Mobile & PC)
+  // GUESTBOOK / 匿名留言墙
   // =========================
-  function openUploadModal() {
+  function renderGuestbook() {
+    $("guestbookCountPill").textContent = `${state.messages.length} 张便签`;
+    const grid = $("guestbookGrid");
+    if (state.messages.length === 0) {
+      grid.innerHTML = `<div class="notes-empty">📌 软木板上还空着第一张小纸条，写下第一句温暖的留言或匿名悄悄话吧~</div>`;
+      return;
+    }
+
+    const isAdmin = state.role === "admin";
+    grid.innerHTML = state.messages
+      .map((m) => {
+        const colorCls = ["cream", "sage", "pink", "sky"].includes(m.color) ? `note-${m.color}` : "note-cream";
+        const isAnon = Boolean(m.isAnonymous) || !m.author;
+        const authorLabel = isAnon ? "🕵️ 匿名访客" : `✍️ ${escapeHtml(m.author)}`;
+        return `
+          <div class="sticky-note ${colorCls}">
+            <p class="note-text">${escapeHtml(m.content)}</p>
+            <div class="note-foot">
+              <span class="note-author ${isAnon ? "anon" : ""}">${authorLabel}</span>
+              <div class="note-actions">
+                <span>${escapeHtml(formatDateTimeShort(m.createdAt))}</span>
+                <button type="button" class="note-btn" data-mlike="${escapeHtml(m.id)}">❤️ ${m.likes || 0}</button>
+                ${
+                  isAdmin
+                    ? `<button type="button" class="note-btn del" data-mdel="${escapeHtml(m.id)}" title="删除留言">🗑️</button>`
+                    : ""
+                }
+              </div>
+            </div>
+          </div>
+        `;
+      })
+      .join("");
+
+    grid.querySelectorAll("[data-mlike]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const id = btn.dataset.mlike;
+        try {
+          const res =
+            state.mode === "cloud"
+              ? await apiFetch(`/messages/${encodeURIComponent(id)}/like`, { method: "POST" })
+              : await localBackend.likeMessage(id);
+          const item = state.messages.find((x) => x.id === id);
+          if (item) item.likes = res.likes;
+          btn.textContent = `❤️ ${res.likes}`;
+        } catch (err) {
+          showToast(err.message || "点赞失败");
+        }
+      });
+    });
+
+    grid.querySelectorAll("[data-mdel]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const id = btn.dataset.mdel;
+        if (!confirm("确定要撕下并删除这条留言吗？")) return;
+        try {
+          if (state.mode === "cloud") {
+            await apiFetch(`/messages/${encodeURIComponent(id)}`, { method: "DELETE" });
+          } else {
+            await localBackend.deleteMessage(id);
+          }
+          await loadMessages();
+          showToast("已移除该留言便签");
+        } catch (err) {
+          showToast(err.message || "删除失败");
+        }
+      });
+    });
+  }
+
+  function updateGuestbookIdentityPreview() {
+    const anon = $("gbAnonymous").checked;
+    const authorInput = $("gbAuthor");
+    authorInput.disabled = anon;
+    if (anon) {
+      $("gbIdentityPreview").textContent = "🔒 当前已勾选匿名：将以「🕵️ 匿名访客」贴上留言墙";
+    } else {
+      const name = authorInput.value.trim();
+      $("gbIdentityPreview").textContent = name
+        ? `✍️ 将以「${name}」的署名贴上留言墙`
+        : "💡 留空称呼时也会自动作为「匿名访客」发布";
+    }
+  }
+
+  async function handleGuestbookSubmit(e) {
+    e.preventDefault();
+    const content = $("gbContent").value.trim();
+    if (!content) {
+      showToast("先写下一点内容吧");
+      return;
+    }
+    const isAnonymous = $("gbAnonymous").checked;
+    const author = isAnonymous ? "" : $("gbAuthor").value.trim();
+    const btn = $("btnPostNote");
+    btn.disabled = true;
+
+    try {
+      const payload = { content, author, isAnonymous, color: state.noteColor };
+      if (state.mode === "cloud") {
+        await apiFetch("/messages", { method: "POST", body: JSON.stringify(payload) });
+      } else {
+        await localBackend.addMessage(payload);
+      }
+      $("gbContent").value = "";
+      await loadMessages();
+      showToast("已贴到时光留言墙 📌");
+    } catch (err) {
+      showToast(err.message || "发布留言失败");
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  // =========================
+  // UPLOAD MODAL (6 Albums)
+  // =========================
+  function openUploadModal(preferredAlbum) {
     if (state.role !== "admin") {
       showToast("请使用馆长口令登录后上传哦");
       return;
@@ -824,8 +1319,15 @@
     $("uploadProgress").classList.add("hidden");
     $("btnSubmitUpload").disabled = false;
 
-    const defaultCat = state.activeTab === "family" ? "family" : "child";
-    setUploadCategory(defaultCat);
+    const targetAlbum =
+      preferredAlbum && ALBUM_DEFS.some((a) => a.id === preferredAlbum)
+        ? preferredAlbum
+        : state.currentView === "album" && state.activeAlbum !== "all"
+        ? state.activeAlbum
+        : "child";
+
+    renderUploadAlbumPicker();
+    setUploadCategory(targetAlbum);
     updateAgePreview();
     $("uploadModal").classList.remove("hidden");
   }
@@ -836,13 +1338,35 @@
     $("uploadModal").classList.add("hidden");
   }
 
-  function setUploadCategory(cat) {
-    $("uploadModal").dataset.category = cat;
-    $("segChild").classList.toggle("active", cat === "child");
-    $("segFamily").classList.toggle("active", cat === "family");
+  function renderUploadAlbumPicker() {
+    const grid = $("uploadAlbumGrid");
+    grid.innerHTML = ALBUM_DEFS.map((a) => {
+      const m = getAlbumMeta(a.id);
+      return `
+        <button type="button" class="album-pick-btn ${state.uploadCategory === a.id ? "active" : ""}" data-upcat="${a.id}">
+          ${m.icon} 《${escapeHtml(m.title)}》
+          <span class="sub">${escapeHtml(m.subtitle)}</span>
+        </button>
+      `;
+    }).join("");
+    grid.querySelectorAll("[data-upcat]").forEach((btn) => {
+      btn.addEventListener("click", () => setUploadCategory(btn.dataset.upcat));
+    });
+  }
 
-    const tags = QUICK_TAGS[cat] || [];
-    $("quickTags").innerHTML = tags
+  function setUploadCategory(cat) {
+    state.uploadCategory = cat;
+    $("uploadModal").dataset.category = cat;
+    $("uploadAlbumGrid")
+      .querySelectorAll("[data-upcat]")
+      .forEach((b) => b.classList.toggle("active", b.dataset.upcat === cat));
+
+    if (cat === "milestones") {
+      $("upMilestone").checked = true;
+    }
+
+    const def = ALBUM_DEFS.find((a) => a.id === cat) || ALBUM_DEFS[0];
+    $("quickTags").innerHTML = def.tags
       .map((t) => `<button type="button" class="quick-tag" data-qtag="${t}">${t}</button>`)
       .join("");
     $("quickTags").querySelectorAll("button").forEach((b) => {
@@ -856,12 +1380,11 @@
   }
 
   function updateAgePreview() {
-    const cat = $("uploadModal").dataset.category;
     const pill = $("agePreviewPill");
-    if (cat === "child" && state.config.childBirthday && $("upDate").value) {
+    if (state.uploadCategory === "child" && state.config.childBirthday && $("upDate").value) {
       const age = calcChildAge(state.config.childBirthday, $("upDate").value);
       if (age) {
-        pill.textContent = `此时${state.config.childName || "宝贝"} ${age}`;
+        pill.textContent = `此时${state.config.childName || "小宝"} ${age}`;
         pill.classList.remove("hidden");
         return;
       }
@@ -871,17 +1394,10 @@
 
   async function addSelectedFiles(fileList) {
     const files = Array.from(fileList || []).filter((f) => f.type.startsWith("image/"));
-    if (files.length === 0) {
-      showToast("请选择图片文件哦");
-      return;
-    }
+    if (files.length === 0) return showToast("请选择图片文件哦");
     const remaining = 9 - state.selectedFiles.length;
-    if (remaining <= 0) {
-      showToast("单次最多同时选 9 张照片哦");
-      return;
-    }
-    const picked = files.slice(0, remaining);
-    for (const file of picked) {
+    if (remaining <= 0) return showToast("单次最多同时选 9 张照片哦");
+    for (const file of files.slice(0, remaining)) {
       const exifDate = await extractExifDate(file);
       state.selectedFiles.push({
         file,
@@ -889,7 +1405,6 @@
         takenDate: exifDate || todayISO(),
       });
     }
-    // Auto-fill shooting date from first selected photo's EXIF
     if (state.selectedFiles.length > 0 && state.selectedFiles[0].takenDate && !state.dateManuallyEdited) {
       $("upDate").value = state.selectedFiles[0].takenDate;
       updateAgePreview();
@@ -921,18 +1436,15 @@
 
   async function handleUploadSubmit(e) {
     e.preventDefault();
-    if (state.selectedFiles.length === 0) {
-      showToast("请先选择要上传的照片哦");
-      return;
-    }
+    if (state.selectedFiles.length === 0) return showToast("请先选择要上传的照片哦");
 
-    const category = $("uploadModal").dataset.category || "child";
+    const category = state.uploadCategory || "child";
     const title = $("upTitle").value.trim();
     const story = $("upStory").value.trim();
     const chosenDate = $("upDate").value || todayISO();
     const location = $("upLocation").value.trim();
     const tag = $("upTag").value.trim();
-    const isMilestone = $("upMilestone").checked;
+    const isMilestone = $("upMilestone").checked || category === "milestones";
 
     const btn = $("btnSubmitUpload");
     const prog = $("uploadProgress");
@@ -968,14 +1480,10 @@
         };
 
         if (state.mode === "cloud") {
-          await apiFetch("/photos", {
-            method: "POST",
-            body: JSON.stringify(payload),
-          });
+          await apiFetch("/photos", { method: "POST", body: JSON.stringify(payload) });
         } else {
           await localBackend.addPhoto(payload);
         }
-
         successCount += 1;
         progFill.style.width = `${Math.round((successCount / total) * 100)}%`;
       }
@@ -1009,16 +1517,15 @@
   function renderLightbox() {
     const p = state.filteredPhotos[state.lightboxIndex];
     if (!p) return;
+    const meta = getAlbumMeta(p.category);
     $("lbCounter").textContent = `${state.lightboxIndex + 1} / ${state.filteredPhotos.length}`;
     $("lbImg").src = mediaUrl(p, "full");
     $("lbTitle").textContent = p.title || formatDateCN(p.takenDate);
 
-    const metaBits = [`📅 ${formatDateCN(p.takenDate)}`];
+    const metaBits = [`📅 ${formatDateCN(p.takenDate)}`, `${meta.icon} 《${meta.title}》`];
     if (p.category === "child") {
       const age = calcChildAge(state.config.childBirthday, p.takenDate);
-      if (age) metaBits.push(`🌱 ${state.config.childName || "宝贝"} ${age}`);
-    } else {
-      metaBits.push("🏡 全家时光");
+      if (age) metaBits.push(`🌱 ${state.config.childName || "小宝"} ${age}`);
     }
     if (p.location) metaBits.push(`📍 ${p.location}`);
     if (p.tag) metaBits.push(`# ${p.tag}`);
@@ -1045,6 +1552,10 @@
     const p = state.filteredPhotos[state.lightboxIndex];
     if (!p) return;
     state.editingPhotoId = p.id;
+    $("editCategory").innerHTML = ALBUM_DEFS.map((a) => {
+      const m = getAlbumMeta(a.id);
+      return `<option value="${a.id}">${m.icon} 《${escapeHtml(m.title)}》(${escapeHtml(m.subtitle)})</option>`;
+    }).join("");
     $("editCategory").value = p.category;
     $("editDate").value = p.takenDate || todayISO();
     $("editTitle").value = p.title || "";
@@ -1078,7 +1589,6 @@
       }
       $("editModal").classList.add("hidden");
       await loadPhotos();
-      // Refresh lightbox on same photo
       const nextIdx = state.filteredPhotos.findIndex((x) => x.id === state.editingPhotoId);
       if (nextIdx >= 0) {
         state.lightboxIndex = nextIdx;
@@ -1122,8 +1632,18 @@
     $("cfgViewerPass").value = "";
     $("cfgAdminPass").value = "";
 
+    $("albumRenameList").innerHTML = ALBUM_DEFS.map((a) => {
+      const m = getAlbumMeta(a.id);
+      return `
+        <div class="album-rename-row">
+          <input type="text" class="form-input" data-altitle="${a.id}" value="${escapeHtml(m.title)}" placeholder="书名" maxlength="16" />
+          <input type="text" class="form-input" data-alsub="${a.id}" value="${escapeHtml(m.subtitle)}" placeholder="副标题" maxlength="24" />
+        </div>
+      `;
+    }).join("");
+
     const used = state.stats.totalBytes || 0;
-    const quota = 1024 * 1024 * 1024; // 1 GB
+    const quota = 1024 * 1024 * 1024;
     const pct = Math.min(100, (used / quota) * 100);
     $("storageSummary").textContent = `已珍藏 ${state.stats.total || 0} 张照片 · 已用云端空间 ${formatBytes(used)} / 1 GB (${pct.toFixed(2)}%)`;
     $("storageBarFill").style.width = `${Math.max(pct, used > 0 ? 2 : 0)}%`;
@@ -1132,11 +1652,22 @@
 
   async function handleSettingsSubmit(e) {
     e.preventDefault();
+    const albums = {};
+    ALBUM_DEFS.forEach((a) => {
+      const tEl = document.querySelector(`[data-altitle="${a.id}"]`);
+      const sEl = document.querySelector(`[data-alsub="${a.id}"]`);
+      albums[a.id] = {
+        title: tEl ? tEl.value.trim() || a.defaultTitle : a.defaultTitle,
+        subtitle: sEl ? sEl.value.trim() || a.defaultSubtitle : a.defaultSubtitle,
+      };
+    });
+
     const payload = {
       siteName: $("cfgSiteName").value.trim() || "时光馆",
       subtitle: $("cfgSubtitle").value.trim(),
-      childName: $("cfgChildName").value.trim() || "宝贝",
+      childName: $("cfgChildName").value.trim() || "小宝",
       childBirthday: $("cfgBirthday").value.trim(),
+      albums,
     };
     const vp = $("cfgViewerPass").value.trim();
     const ap = $("cfgAdminPass").value.trim();
@@ -1158,7 +1689,12 @@
       $("settingsModal").classList.add("hidden");
       applyBranding();
       renderStats();
-      renderPhotos();
+      renderBookshelf();
+      if (state.currentView === "album") {
+        renderAlbumBanner();
+        renderAlbumQuickSwitch();
+        renderPhotos();
+      }
       showToast("时光馆设置已保存 🌿");
     } catch (err) {
       showToast(err.message || "保存失败");
@@ -1166,7 +1702,7 @@
   }
 
   // =========================
-  // GHIBLI FLOATING DANDELION SEEDS ANIMATION
+  // DANDELIONS ANIMATION
   // =========================
   function startDandelions() {
     const canvas = $("dandelionCanvas");
@@ -1176,22 +1712,21 @@
     let w = 0;
     let h = 0;
     const seeds = [];
-    const COUNT = 22;
 
     function resize() {
       const rect = canvas.parentElement.getBoundingClientRect();
       w = canvas.width = Math.max(300, rect.width);
-      h = canvas.height = Math.max(260, rect.height);
+      h = canvas.height = Math.max(240, rect.height);
     }
     resize();
     window.addEventListener("resize", resize);
 
-    for (let i = 0; i < COUNT; i++) {
+    for (let i = 0; i < 20; i++) {
       seeds.push({
         x: Math.random() * w,
         y: Math.random() * h,
-        r: 1.4 + Math.random() * 2.4,
-        vx: 0.25 + Math.random() * 0.55,
+        r: 1.4 + Math.random() * 2.2,
+        vx: 0.25 + Math.random() * 0.5,
         vy: -0.18 - Math.random() * 0.35,
         phase: Math.random() * Math.PI * 2,
         alpha: 0.35 + Math.random() * 0.45,
@@ -1230,51 +1765,61 @@
   // EVENT BINDINGS
   // =========================
   function bindEvents() {
-    // Login form
     $("gateForm").addEventListener("submit", handleLogin);
     $("btnEye").addEventListener("click", () => {
       const inp = $("passInput");
       inp.type = inp.type === "password" ? "text" : "password";
     });
 
-    // Top bar
-    $("btnTopUpload").addEventListener("click", openUploadModal);
-    $("fabUpload").addEventListener("click", openUploadModal);
+    $("btnBrandHome").addEventListener("click", showHomeView);
+    $("btnBackShelf").addEventListener("click", showHomeView);
+    $("btnViewAllMemories").addEventListener("click", () => openAlbum("all"));
+    $("btnRecentMore").addEventListener("click", () => openAlbum("all"));
+
+    $("btnMusic").addEventListener("click", () => soundEngine.cycle());
+    $("btnJumpGuestbook").addEventListener("click", () => {
+      if (state.currentView !== "home") showHomeView();
+      setTimeout(() => {
+        $("guestbookSection").scrollIntoView({ behavior: "smooth", block: "start" });
+      }, 60);
+    });
+
+    $("btnTopUpload").addEventListener("click", () => openUploadModal());
+    $("fabUpload").addEventListener("click", () => openUploadModal());
+    $("btnAlbumUpload").addEventListener("click", () => openUploadModal(state.activeAlbum));
     $("btnSettings").addEventListener("click", openSettingsModal);
     $("btnLogout").addEventListener("click", () => {
+      soundEngine.mode = "off";
+      soundEngine.stop();
+      soundEngine.updateUI();
       clearSession();
       showGate();
       showToast("已锁上时光木门");
     });
+
     $("rolePill").addEventListener("click", () => {
-      if (state.role === "viewer") {
-        if (confirm("当前为「家人浏览」模式，是否切换输入馆长口令来上传照片？")) {
-          clearSession();
-          showGate();
-        }
+      if (state.role === "viewer" && confirm("当前为「家人浏览」模式，是否切换输入馆长口令来上传照片？")) {
+        clearSession();
+        showGate();
       }
     });
 
-    // Main Tabs
-    document.querySelectorAll(".tab-btn").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        document.querySelectorAll(".tab-btn").forEach((b) => b.classList.remove("active"));
-        btn.classList.add("active");
-        state.activeTab = btn.dataset.tab;
-        state.activeYear = "all";
-        state.activeFilter = "all";
-        renderFilters();
-        renderPhotos();
+    // Guestbook events
+    $("gbAnonymous").addEventListener("change", updateGuestbookIdentityPreview);
+    $("gbAuthor").addEventListener("input", updateGuestbookIdentityPreview);
+    document.querySelectorAll(".color-dot").forEach((dot) => {
+      dot.addEventListener("click", () => {
+        state.noteColor = dot.dataset.color;
+        document.querySelectorAll(".color-dot").forEach((d) => d.classList.toggle("active", d === dot));
       });
     });
+    $("guestbookForm").addEventListener("submit", handleGuestbookSubmit);
 
-    // Search
+    // Search & view toggle
     $("searchInput").addEventListener("input", (e) => {
       state.searchQuery = e.target.value;
       renderPhotos();
     });
-
-    // View mode toggle
     $("viewTimeline").addEventListener("click", () => {
       state.viewMode = "timeline";
       $("viewTimeline").classList.add("active");
@@ -1291,8 +1836,6 @@
     // Upload modal
     $("closeUpload").addEventListener("click", closeUploadModal);
     $("cancelUpload").addEventListener("click", closeUploadModal);
-    $("segChild").addEventListener("click", () => setUploadCategory("child"));
-    $("segFamily").addEventListener("click", () => setUploadCategory("family"));
     $("upDate").addEventListener("change", () => {
       state.dateManuallyEdited = true;
       updateAgePreview();
@@ -1300,33 +1843,25 @@
     $("upFileInput").addEventListener("change", (e) => addSelectedFiles(e.target.files));
     $("uploadForm").addEventListener("submit", handleUploadSubmit);
 
-    // Drag & drop on desktop
     const dz = $("dropzone");
     ["dragenter", "dragover"].forEach((ev) =>
-      dz.addEventListener(ev, (e) => {
-        e.preventDefault();
-        dz.classList.add("dragover");
-      })
+      dz.addEventListener(ev, (e) => { e.preventDefault(); dz.classList.add("dragover"); })
     );
     ["dragleave", "drop"].forEach((ev) =>
-      dz.addEventListener(ev, (e) => {
-        e.preventDefault();
-        dz.classList.remove("dragover");
-      })
+      dz.addEventListener(ev, (e) => { e.preventDefault(); dz.classList.remove("dragover"); })
     );
     dz.addEventListener("drop", (e) => addSelectedFiles(e.dataTransfer.files));
 
-    // Settings modal
+    // Settings & Edit modals
     $("closeSettings").addEventListener("click", () => $("settingsModal").classList.add("hidden"));
     $("cancelSettings").addEventListener("click", () => $("settingsModal").classList.add("hidden"));
     $("settingsForm").addEventListener("submit", handleSettingsSubmit);
 
-    // Edit modal
     $("closeEdit").addEventListener("click", () => $("editModal").classList.add("hidden"));
     $("cancelEdit").addEventListener("click", () => $("editModal").classList.add("hidden"));
     $("editForm").addEventListener("submit", handleEditSubmit);
 
-    // Lightbox controls + touch swipe + keyboard
+    // Lightbox
     $("lbClose").addEventListener("click", closeLightbox);
     $("lbPrev").addEventListener("click", () => stepLightbox(-1));
     $("lbNext").addEventListener("click", () => stepLightbox(1));
