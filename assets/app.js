@@ -7,6 +7,7 @@
 
   const STORAGE_TOKEN_KEY = "sgg_token_v1";
   const STORAGE_ROLE_KEY = "sgg_role_v1";
+  const STORAGE_UNAME_KEY = "sgg_uname_v1";
   const LOCAL_DB_NAME = "shiguangguan_local_v1";
 
   const ALBUM_DEFS = [
@@ -71,13 +72,15 @@
     subtitle: "在微风与阳光里，珍藏全家的温暖瞬间",
     childName: "小宝",
     childBirthday: "",
+    allowPublicView: true,
     albums: {},
   };
 
   const state = {
     mode: "cloud",
     token: localStorage.getItem(STORAGE_TOKEN_KEY) || "",
-    role: localStorage.getItem(STORAGE_ROLE_KEY) || "",
+    role: localStorage.getItem(STORAGE_ROLE_KEY) || "guest",
+    uname: localStorage.getItem(STORAGE_UNAME_KEY) || "",
     config: { ...DEFAULT_CONFIG },
     photos: [],
     messages: [],
@@ -529,20 +532,80 @@
       });
     },
     async getConfig() {
-      return (await this.get("config")) || {
+      const cfg = (await this.get("config")) || {
         ...DEFAULT_CONFIG,
+        allowPublicView: true,
+        uploaders: [],
         viewerPass: "2026",
         adminPass: "8888",
       };
+      if (cfg.allowPublicView === undefined) cfg.allowPublicView = true;
+      if (!Array.isArray(cfg.uploaders)) cfg.uploaders = [];
+      return cfg;
     },
     async login(passcode) {
       const cfg = await this.getConfig();
       const p = String(passcode || "").trim();
       let role = null;
-      if (p === cfg.adminPass) role = "admin";
-      else if (p === cfg.viewerPass) role = "viewer";
-      if (!role) throw new Error("口令不对哦，再试一次吧");
-      return { ok: true, role, token: `local:${role}`, config: cfg };
+      let uid = "";
+      let uname = "";
+      if (p === cfg.adminPass) {
+        role = "admin";
+        uid = "admin";
+        uname = "主馆长";
+      } else {
+        const up = (cfg.uploaders || []).find((u) => u.code === p);
+        if (up) {
+          role = "uploader";
+          uid = up.id;
+          uname = up.name;
+        } else if (p === cfg.viewerPass) {
+          role = "viewer";
+          uid = "viewer";
+          uname = "家人";
+        }
+      }
+      if (!role) throw new Error("口令或授权码不对哦，再试一次吧");
+      return { ok: true, role, uname, token: `local:${role}:${uid}`, config: cfg };
+    },
+    async verifyToken(token) {
+      const cfg = await this.getConfig();
+      const parts = String(token || "").split(":");
+      if (parts[0] !== "local") throw new Error("stale");
+      const role = parts[1];
+      const uid = parts[2] || "";
+      if (role === "uploader") {
+        const found = (cfg.uploaders || []).find((u) => u.id === uid);
+        if (!found) throw new Error("revoked");
+        return { role, uname: found.name, config: cfg };
+      }
+      return { role, uname: role === "admin" ? "主馆长" : "家人", config: cfg };
+    },
+    async listUploaders() {
+      const cfg = await this.getConfig();
+      return {
+        ok: true,
+        uploaders: (cfg.uploaders || []).map((u) => ({ id: u.id, name: u.name, createdAt: u.createdAt })),
+      };
+    },
+    async addUploader(name, code) {
+      const cfg = await this.getConfig();
+      const n = String(name || "").trim().slice(0, 16);
+      const c = String(code || "").trim();
+      if (!n) throw new Error("请填写授权人称呼");
+      if (c.length < 3) throw new Error("专属授权码至少需要 3 位");
+      if (c === cfg.adminPass || c === cfg.viewerPass) throw new Error("授权码不能和主馆长或查看口令重复");
+      if ((cfg.uploaders || []).some((u) => u.code === c)) throw new Error("该授权码已被使用");
+      const u = { id: `lu_${Date.now()}`, name: n, code: c, createdAt: new Date().toISOString() };
+      cfg.uploaders = [...(cfg.uploaders || []), u];
+      await this.set("config", cfg);
+      return { ok: true, uploader: { id: u.id, name: u.name, createdAt: u.createdAt } };
+    },
+    async deleteUploader(id) {
+      const cfg = await this.getConfig();
+      cfg.uploaders = (cfg.uploaders || []).filter((u) => u.id !== id);
+      await this.set("config", cfg);
+      return { ok: true };
     },
     async listPhotos() {
       const cfg = await this.getConfig();
@@ -582,6 +645,7 @@
         height: payload.height,
         bytes: Math.round((payload.fullBase64.length + payload.thumbBase64.length) * 0.75),
         likes: 0,
+        uploadedBy: state.uname || "",
         createdAt: new Date().toISOString(),
         localThumb: payload.thumbBase64,
         localFull: payload.fullBase64,
@@ -622,6 +686,7 @@
         subtitle: patch.subtitle !== undefined ? patch.subtitle : cfg.subtitle,
         childName: patch.childName || cfg.childName,
         childBirthday: patch.childBirthday !== undefined ? patch.childBirthday : cfg.childBirthday,
+        allowPublicView: typeof patch.allowPublicView === "boolean" ? patch.allowPublicView : cfg.allowPublicView !== false,
         albums: patch.albums !== undefined ? patch.albums : cfg.albums || {},
       };
       if (patch.viewerPasscode) next.viewerPass = patch.viewerPasscode;
@@ -694,21 +759,34 @@
     if (state.mode === "local") {
       return kind === "full" ? photo.localFull || photo.localThumb : photo.localThumb;
     }
-    return `/api/media/${kind}/${encodeURIComponent(photo.id)}?token=${encodeURIComponent(state.token)}`;
+    const base = `/api/media/${kind}/${encodeURIComponent(photo.id)}`;
+    return state.token ? `${base}?token=${encodeURIComponent(state.token)}` : base;
   }
 
-  function saveSession(token, role) {
+  function saveSession(token, role, uname = "") {
     state.token = token;
     state.role = role;
+    state.uname = uname;
     localStorage.setItem(STORAGE_TOKEN_KEY, token);
     localStorage.setItem(STORAGE_ROLE_KEY, role);
+    localStorage.setItem(STORAGE_UNAME_KEY, uname);
   }
 
   function clearSession() {
     state.token = "";
-    state.role = "";
+    state.role = state.config.allowPublicView !== false ? "guest" : "";
+    state.uname = "";
     localStorage.removeItem(STORAGE_TOKEN_KEY);
     localStorage.removeItem(STORAGE_ROLE_KEY);
+    localStorage.removeItem(STORAGE_UNAME_KEY);
+  }
+
+  function canUpload() {
+    return state.role === "admin" || state.role === "uploader";
+  }
+
+  function isMainAdmin() {
+    return state.role === "admin";
   }
 
   // =========================
@@ -739,9 +817,13 @@
         if (state.mode === "cloud") {
           const me = await apiFetch("/auth/me");
           state.role = me.role;
+          state.uname = me.uname || "";
           state.config = { ...DEFAULT_CONFIG, ...me.config };
-        } else if (!state.token.startsWith("local:")) {
-          throw new Error("stale");
+        } else {
+          const me = await localBackend.verifyToken(state.token);
+          state.role = me.role;
+          state.uname = me.uname || "";
+          state.config = { ...DEFAULT_CONFIG, ...me.config };
         }
         await enterApp();
         return;
@@ -749,6 +831,15 @@
         clearSession();
       }
     }
+
+    // If open viewing is enabled, enter directly as guest without gate!
+    if (state.config.allowPublicView !== false) {
+      state.role = "guest";
+      state.uname = "";
+      await enterApp();
+      return;
+    }
+
     showGate();
   }
 
@@ -780,22 +871,51 @@
   }
 
   function updateRoleUI() {
-    const isAdmin = state.role === "admin";
+    const admin = isMainAdmin();
+    const uploader = canUpload();
+    const loggedIn = Boolean(state.token);
     const pill = $("rolePill");
-    pill.textContent = isAdmin ? "馆长模式" : "家人浏览";
-    pill.className = `role-pill ${isAdmin ? "admin" : "viewer"}`;
 
-    $("btnTopUpload").classList.toggle("hidden", !isAdmin);
-    $("btnSettings").classList.toggle("hidden", !isAdmin);
-    $("fabUpload").classList.toggle("hidden", !isAdmin);
-    $("btnAlbumUpload").classList.toggle("hidden", !isAdmin);
+    if (admin) {
+      pill.textContent = "👑 主馆长";
+      pill.className = "role-pill admin";
+    } else if (state.role === "uploader") {
+      pill.textContent = `📸 已授权 · ${state.uname || "家人"}`;
+      pill.className = "role-pill uploader";
+    } else if (state.role === "viewer") {
+      pill.textContent = "家人浏览";
+      pill.className = "role-pill viewer";
+    } else {
+      pill.textContent = "访客浏览";
+      pill.className = "role-pill guest";
+    }
+
+    $("btnTopUpload").classList.toggle("hidden", !uploader);
+    $("btnSettings").classList.toggle("hidden", !admin);
+    $("fabUpload").classList.toggle("hidden", !uploader);
+    $("btnAlbumUpload").classList.toggle("hidden", !uploader);
+    $("btnLoginModal").classList.toggle("hidden", uploader);
+    $("btnLogout").classList.toggle("hidden", !loggedIn && state.config.allowPublicView !== false);
+    $("btnLogoutText").textContent = admin ? "退出管理" : state.role === "uploader" ? "退出授权" : "锁门";
+  }
+
+  async function performLogin(passcode) {
+    const res =
+      state.mode === "cloud"
+        ? await apiFetch("/auth/login", { method: "POST", body: JSON.stringify({ passcode }) })
+        : await localBackend.login(passcode);
+
+    saveSession(res.token, res.role, res.uname || "");
+    if (res.config) state.config = { ...DEFAULT_CONFIG, ...res.config };
+    applyBranding();
+    return res;
   }
 
   async function handleLogin(e) {
     e.preventDefault();
     const passcode = $("passInput").value.trim();
     if (!passcode) {
-      $("gateError").textContent = "请输入家庭口令哦";
+      $("gateError").textContent = "请输入口令或授权码哦";
       return;
     }
     const btn = $("btnUnlock");
@@ -804,21 +924,57 @@
     $("gateError").textContent = "";
 
     try {
-      const res =
-        state.mode === "cloud"
-          ? await apiFetch("/auth/login", { method: "POST", body: JSON.stringify({ passcode }) })
-          : await localBackend.login(passcode);
-
-      saveSession(res.token, res.role);
-      if (res.config) state.config = { ...DEFAULT_CONFIG, ...res.config };
-      applyBranding();
+      const res = await performLogin(passcode);
       await enterApp();
-      showToast(res.role === "admin" ? "欢迎回到时光馆（馆长模式）" : "欢迎来到时光馆 🌿");
+      showToast(
+        res.role === "admin"
+          ? "欢迎回来，主馆长 👑"
+          : res.role === "uploader"
+          ? `欢迎 ${res.uname || ""}，已开启上传权限 📸`
+          : "欢迎来到时光馆 🌿"
+      );
     } catch (err) {
-      $("gateError").textContent = err.message || "口令不正确";
+      $("gateError").textContent = err.message || "口令或授权码不正确";
     } finally {
       btn.disabled = false;
       btn.textContent = "推门进入时光馆";
+    }
+  }
+
+  function openAuthModal() {
+    $("authModalError").textContent = "";
+    $("authModalInput").value = "";
+    $("authModal").classList.remove("hidden");
+    setTimeout(() => $("authModalInput").focus(), 100);
+  }
+
+  async function handleAuthModalSubmit(e) {
+    e.preventDefault();
+    const passcode = $("authModalInput").value.trim();
+    if (!passcode) {
+      $("authModalError").textContent = "请输入馆长口令或专属授权码";
+      return;
+    }
+    const btn = $("btnAuthModalSubmit");
+    btn.disabled = true;
+    $("authModalError").textContent = "";
+    try {
+      const res = await performLogin(passcode);
+      $("authModal").classList.add("hidden");
+      updateRoleUI();
+      renderPhotos();
+      renderGuestbook();
+      showToast(
+        res.role === "admin"
+          ? "已进入主馆长模式 👑"
+          : res.role === "uploader"
+          ? `欢迎 ${res.uname || ""}，已开启上传权限 📸`
+          : "已验证身份 🌿"
+      );
+    } catch (err) {
+      $("authModalError").textContent = err.message || "验证失败";
+    } finally {
+      btn.disabled = false;
     }
   }
 
@@ -940,7 +1096,11 @@
     const latest = state.photos.slice(0, 8);
     if (latest.length === 0) {
       moreBtn.classList.add("hidden");
-      strip.innerHTML = `<div class="recent-empty">🍃 书房还空着第一页——点右下角「记下此刻」上传第一张家庭或宝宝成长照吧！</div>`;
+      strip.innerHTML = `<div class="recent-empty">${
+        canUpload()
+          ? "🍃 书房还空着第一页——点右下角「记下此刻」上传第一张家庭或宝宝成长照吧！"
+          : "🍃 书房还空着第一页，等待馆长上传第一张家庭或宝宝成长照~"
+      }</div>`;
       return;
     }
     moreBtn.classList.toggle("hidden", state.photos.length <= 4);
@@ -1070,13 +1230,13 @@
     const stage = $("galleryStage");
 
     if (list.length === 0) {
-      const isAdmin = state.role === "admin";
+      const uploader = canUpload();
       stage.innerHTML = `
         <div class="empty-state">
           <div class="empty-art">🍃</div>
           <h3>这本相册里还没有照片哦</h3>
           <p>风吹过山坡，第一页正等你写下温暖的瞬间。</p>
-          ${isAdmin ? `<button class="btn-primary" id="emptyUploadBtn">📸 传第一张照片到这本相册</button>` : ""}
+          ${uploader ? `<button class="btn-primary" id="emptyUploadBtn">📸 传第一张照片到这本相册</button>` : ""}
         </div>
       `;
       const upBtn = $("emptyUploadBtn");
@@ -1302,8 +1462,9 @@
   // UPLOAD MODAL (6 Albums)
   // =========================
   function openUploadModal(preferredAlbum) {
-    if (state.role !== "admin") {
-      showToast("请使用馆长口令登录后上传哦");
+    if (!canUpload()) {
+      showToast("需要馆长或上传授权才能上传照片哦");
+      openAuthModal();
       return;
     }
     state.selectedFiles = [];
@@ -1529,6 +1690,7 @@
     }
     if (p.location) metaBits.push(`📍 ${p.location}`);
     if (p.tag) metaBits.push(`# ${p.tag}`);
+    if (p.uploadedBy) metaBits.push(`📷 ${p.uploadedBy}`);
     if (p.isMilestone) metaBits.push("🌟 重要里程碑");
 
     $("lbSub").innerHTML = metaBits.map((b) => `<span>${escapeHtml(b)}</span>`).join("");
@@ -1536,9 +1698,8 @@
     $("lbStory").classList.toggle("hidden", !p.story);
     $("lbLikeCount").textContent = p.likes || 0;
 
-    const isAdmin = state.role === "admin";
-    $("lbEditBtn").classList.toggle("hidden", !isAdmin);
-    $("lbDeleteBtn").classList.toggle("hidden", !isAdmin);
+    $("lbEditBtn").classList.toggle("hidden", !canUpload());
+    $("lbDeleteBtn").classList.toggle("hidden", !isMainAdmin());
   }
 
   function stepLightbox(delta) {
@@ -1623,14 +1784,92 @@
   // =========================
   // SETTINGS MODAL
   // =========================
+  async function loadUploaders() {
+    const listEl = $("uploaderList");
+    if (!listEl) return;
+    listEl.innerHTML = `<div class="uploader-empty">加载授权名单中...</div>`;
+    try {
+      const res =
+        state.mode === "cloud" ? await apiFetch("/uploaders") : await localBackend.listUploaders();
+      const uploaders = res.uploaders || [];
+      if (uploaders.length === 0) {
+        listEl.innerHTML = `<div class="uploader-empty">暂未添加其他上传授权人，目前仅「主馆长」可上传。</div>`;
+        return;
+      }
+      listEl.innerHTML = uploaders
+        .map(
+          (u) => `
+          <div class="uploader-item">
+            <div>
+              <strong>📸 ${escapeHtml(u.name)}</strong>
+              <span class="uploader-item-meta"> · 已授权</span>
+            </div>
+            <button type="button" class="uploader-revoke-btn" data-revoke="${escapeHtml(u.id)}">撤销授权</button>
+          </div>
+        `
+        )
+        .join("");
+
+      listEl.querySelectorAll("[data-revoke]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const id = btn.dataset.revoke;
+          if (!confirm("确定撤销此人的上传权限吗？撤销后对方只能看不能传。")) return;
+          try {
+            if (state.mode === "cloud") {
+              await apiFetch(`/uploaders/${encodeURIComponent(id)}`, { method: "DELETE" });
+            } else {
+              await localBackend.deleteUploader(id);
+            }
+            await loadUploaders();
+            showToast("已撤销该成员的上传权限");
+          } catch (err) {
+            showToast(err.message || "撤销失败");
+          }
+        });
+      });
+    } catch (err) {
+      listEl.innerHTML = `<div class="uploader-empty">${escapeHtml(err.message || "加载失败")}</div>`;
+    }
+  }
+
+  async function handleAddUploader() {
+    const name = $("newUploaderName").value.trim();
+    const code = $("newUploaderCode").value.trim();
+    if (!name) return showToast("请先输入授权人称呼（如：妈妈）");
+    if (code.length < 3) return showToast("专属授权码至少需要 3 位哦");
+    const btn = $("btnAddUploader");
+    btn.disabled = true;
+    try {
+      if (state.mode === "cloud") {
+        await apiFetch("/uploaders", {
+          method: "POST",
+          body: JSON.stringify({ name, code }),
+        });
+      } else {
+        await localBackend.addUploader(name, code);
+      }
+      $("newUploaderName").value = "";
+      $("newUploaderCode").value = "";
+      await loadUploaders();
+      showToast(`已授权「${name}」上传照片 📸`);
+    } catch (err) {
+      showToast(err.message || "添加授权失败");
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
   function openSettingsModal() {
-    if (state.role !== "admin") return;
+    if (!isMainAdmin()) return;
     $("cfgSiteName").value = state.config.siteName || "时光馆";
     $("cfgSubtitle").value = state.config.subtitle || "";
     $("cfgChildName").value = state.config.childName || "";
     $("cfgBirthday").value = state.config.childBirthday || "";
+    $("cfgPublicView").checked = state.config.allowPublicView !== false;
     $("cfgViewerPass").value = "";
     $("cfgAdminPass").value = "";
+    $("newUploaderName").value = "";
+    $("newUploaderCode").value = "";
 
     $("albumRenameList").innerHTML = ALBUM_DEFS.map((a) => {
       const m = getAlbumMeta(a.id);
@@ -1648,6 +1887,7 @@
     $("storageSummary").textContent = `已珍藏 ${state.stats.total || 0} 张照片 · 已用云端空间 ${formatBytes(used)} / 1 GB (${pct.toFixed(2)}%)`;
     $("storageBarFill").style.width = `${Math.max(pct, used > 0 ? 2 : 0)}%`;
     $("settingsModal").classList.remove("hidden");
+    loadUploaders();
   }
 
   async function handleSettingsSubmit(e) {
@@ -1667,6 +1907,7 @@
       subtitle: $("cfgSubtitle").value.trim(),
       childName: $("cfgChildName").value.trim() || "小宝",
       childBirthday: $("cfgBirthday").value.trim(),
+      allowPublicView: $("cfgPublicView").checked,
       albums,
     };
     const vp = $("cfgViewerPass").value.trim();
@@ -1788,19 +2029,35 @@
     $("fabUpload").addEventListener("click", () => openUploadModal());
     $("btnAlbumUpload").addEventListener("click", () => openUploadModal(state.activeAlbum));
     $("btnSettings").addEventListener("click", openSettingsModal);
+    $("btnAddUploader").addEventListener("click", handleAddUploader);
+    $("btnLoginModal").addEventListener("click", openAuthModal);
+    $("closeAuthModal").addEventListener("click", () => $("authModal").classList.add("hidden"));
+    $("cancelAuthModal").addEventListener("click", () => $("authModal").classList.add("hidden"));
+    $("btnAuthModalEye").addEventListener("click", () => {
+      const inp = $("authModalInput");
+      inp.type = inp.type === "password" ? "text" : "password";
+    });
+    $("authModalForm").addEventListener("submit", handleAuthModalSubmit);
+
     $("btnLogout").addEventListener("click", () => {
       soundEngine.mode = "off";
       soundEngine.stop();
       soundEngine.updateUI();
       clearSession();
-      showGate();
-      showToast("已锁上时光木门");
+      if (state.config.allowPublicView !== false) {
+        updateRoleUI();
+        renderPhotos();
+        renderGuestbook();
+        showToast("已退出登录，当前为访客浏览模式");
+      } else {
+        showGate();
+        showToast("已锁上时光木门");
+      }
     });
 
     $("rolePill").addEventListener("click", () => {
-      if (state.role === "viewer" && confirm("当前为「家人浏览」模式，是否切换输入馆长口令来上传照片？")) {
-        clearSession();
-        showGate();
+      if (!canUpload()) {
+        openAuthModal();
       }
     });
 
