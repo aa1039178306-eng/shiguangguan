@@ -1,0 +1,10 @@
+{
+  "name": "shiguangguan",
+  "version": "1.0.0",
+  "description": "时光馆 - 宫崎骏手绘风家庭与宝宝成长相册（支持手机电脑双向云端上传）",
+  "type": "module",
+  "private": true,
+  "dependencies": {
+    "@edgeone/pages-blob": "latest"
+  }
+}
